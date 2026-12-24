@@ -99,6 +99,8 @@ def call(run_id, provider, job, prompt, config):
                 while True:
                     try:
                         code = proc.wait(timeout=min(POLL, max(0, deadline - time.monotonic())))
+                        if job == "review":
+                            core.kill_group(proc, 0)  # whatever it left behind must not go on reading
                         break
                     except subprocess.TimeoutExpired:
                         why = obsolete(core.load(run_id), job)

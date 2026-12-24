@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import time
 import unittest
 from unittest import mock
 
@@ -244,6 +246,20 @@ class Successor(Case):
                 self.assertTrue(killed)
                 self.assertRegex(out[1], "run is stopped|another run")
                 self.run_id = self.start(task="next")
+
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX")
+    def test_a_finished_reviewer_leaves_no_process_behind(self):
+        self.config(commands={"codex_review": ["sh", "-c", "sleep 60 & echo $! > child; echo answer"]})
+        text, problem = agents.call(self.run_id, "codex", "review", "x", core.load_config())
+        self.assertEqual((text.strip(), problem), ("answer", None))
+        with open(os.path.join(self.project, "child")) as fh:
+            child = fh.read().strip()
+        for _ in range(200):
+            stat = subprocess.run(["ps", "-o", "stat=", "-p", child], stdout=subprocess.PIPE).stdout.strip()
+            if not stat or stat.startswith(b"Z"):
+                return
+            time.sleep(0.02)
+        self.fail("the reviewer's child is still running")
 
     def replace(self):
         with core.edit(self.run_id) as st:
