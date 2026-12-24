@@ -1,0 +1,8 @@
+{
+  "name": "ceo-mode",
+  "version": "0.1.0",
+  "description": "Hand Claude Code a task and hold it to the evidence: gates with commands, an independent review by another model, a Stop hook, and a watcher that continues runs after crashes and usage limits.",
+  "author": { "name": "Rainer Roloff", "url": "https://rainerroloff.de" },
+  "license": "MIT",
+  "keywords": ["autonomy", "stop-hook", "verification", "review", "handoff", "hooks"]
+}

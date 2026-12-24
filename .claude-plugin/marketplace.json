@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-ceo-mode",
+  "owner": { "name": "Rainer Roloff", "url": "https://rainerroloff.de" },
+  "metadata": { "description": "CEO mode for Claude Code: one task, worked on until evidence shows it is finished." },
+  "plugins": [
+    {
+      "name": "ceo-mode",
+      "source": "./",
+      "description": "Gates with commands, independent review by another model, Stop hook, and a watcher for crashes and usage limits.",
+      "author": { "name": "Rainer Roloff", "url": "https://rainerroloff.de" },
+      "category": "productivity",
+      "keywords": ["autonomy", "stop-hook", "verification", "review", "handoff"]
+    }
+  ]
+}

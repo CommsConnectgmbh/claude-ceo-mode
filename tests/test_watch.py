@@ -1,0 +1,291 @@
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+
+from helpers import SCRIPTS, Case, core
+
+import ceo_limits as limits
+import ceo_watch
+
+
+class Watch(Case):
+    def setUp(self):
+        super().setUp()
+        self.lines = []
+        dead = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.start("--pid", str(dead.pid))
+        dead.communicate()
+        self.run_id = core.run_for_session(self.session)
+        self.gate()
+        self.clock += 1000
+
+    def watcher(self, **watch):
+        config = core.load_config()
+        config["watch"].update(watch)
+        return ceo_watch.Watcher(config, self.lines.append, poll=0.05)
+
+    def once(self, **watch):
+        self.watcher(**watch).once()
+        self.clock += 1000
+        return self.state()
+
+    def modes(self, **names):
+        os.environ.update({"FAKE_" + k.upper(): v for k, v in names.items()})
+
+    def living(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.addCleanup(proc.communicate)
+        return proc
+
+
+class Resume(Watch):
+    def test_dead_session_is_continued_until_done(self):
+        os.environ.update(CLAUDE_CODE_SESSION_ID="outer", CLAUDECODE="1")
+        self.modes(claude="finish")
+        st = self.once()
+        self.assertEqual(st["status"], "done", self.lines)
+        call = self.calls("claude")[0]
+        self.assertEqual(call["argv"][:3], ["-p", "--resume", self.session])
+        self.assertEqual(call["cwd"], self.project)
+        self.assertEqual(call["claude_env"], ["CLAUDE_CONFIG_DIR"])
+        self.assertIn("Build the thing", self.prompt("claude"))
+
+    def test_no_permission_flags_by_default(self):
+        self.modes(claude="idle")
+        self.once()
+        self.assertNotRegex(" ".join(self.calls("claude")[0]["argv"]), "dangerously|permission|allow")
+
+    def test_living_owner_is_left_alone(self):
+        with core.edit(self.run_id) as st:
+            st["owner"] = core.identify(self.living().pid)
+        self.clock += 1000
+        self.once()
+        self.assertEqual(self.calls("claude"), [])
+        self.assertIn("owner process", self.lines[-1])
+
+    def test_reused_pid_does_not_count_as_alive(self):
+        with core.edit(self.run_id) as st:
+            st["owner"] = {"pid": self.living().pid, "start": "Thu Jan 1 00:00:00 1970"}
+        self.clock += 1000
+        self.modes(claude="idle")
+        self.once()
+        self.assertEqual(len(self.calls("claude")), 1)
+
+    def test_session_open_in_an_unknown_process_is_left_alone(self):
+        folder = self.mkdir("claude/sessions")
+        with open(os.path.join(folder, "1.json"), "w") as fh:
+            json.dump({"pid": self.living().pid, "sessionId": self.session}, fh)
+        self.once()
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_session_visible_in_the_process_list_is_left_alone(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()", "--resume", self.session],
+                                stdin=subprocess.PIPE)
+        self.addCleanup(proc.communicate)
+        self.once()
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_unknown_owner_and_fresh_changes_are_left_alone(self):
+        with core.edit(self.run_id) as st:
+            st["owner"] = None
+        self.assertEqual(self.watcher().decide(self.state()), ("skip", "changed moments ago"))
+        self.once()
+        self.once()
+        self.assertEqual(self.calls("claude"), [])
+        self.assertIn("owner process unknown", self.lines[-1])
+
+    def test_two_watchers_start_one_process(self):
+        self.modes(claude="idle")
+        threads = [threading.Thread(target=self.watcher().supervise, args=(self.run_id,)) for _ in range(4)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(len(self.calls("claude")), 1)
+
+    def test_other_states_are_ignored(self):
+        for status in ("planning", "stopped", "stalled", "done", "blocked"):
+            with core.edit(self.run_id) as st:
+                st["status"] = status
+            self.clock += 1000
+            self.once()
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_crashes_without_progress_end_as_stalled(self):
+        self.modes(claude="crash")
+        for _ in range(5):
+            st = self.once()
+        self.assertEqual(st["status"], "stalled")
+        self.assertEqual(len(self.calls("claude")), 3)
+        self.assertIn("STALLED, not finished", " ".join(self.lines))
+
+    def test_crashes_with_progress_go_on(self):
+        self.modes(claude="partial,partial,partial,partial,finish")
+        for _ in range(5):
+            st = self.once()
+        self.assertEqual(st["status"], "done", self.lines)
+
+    def test_total_limit(self):
+        self.modes(claude="partial")
+        for _ in range(4):
+            st = self.once(max_resumes_total=2)
+        self.assertEqual((st["status"], len(self.calls("claude"))), ("stalled", 2))
+
+    def test_silent_child_is_ended(self):
+        self.modes(claude="hang")
+        self.once(idle_timeout_seconds=0.2)
+        self.assertIn("no output for too long", " ".join(self.lines))
+        self.assertIsNone(self.state()["runner"])
+        self.assertIsNone(core.session_in_use(self.session))
+
+    def test_missing_program_ends_as_stalled(self):
+        self.config(commands={"claude_resume": ["/nonexistent/claude"]})
+        for _ in range(4):
+            st = self.once()
+        self.assertEqual(st["status"], "stalled")
+
+    def test_child_of_a_dead_watcher_is_evaluated_first(self):
+        log = os.path.join(core.run_dir(self.run_id), "old.jsonl")
+        with open(log, "w") as fh:
+            fh.write(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+                "status": "rejected", "resetsAt": self.clock + 9000}}) + "\n")
+        with core.edit(self.run_id) as st:
+            st["runner"] = {"pid": 2 ** 22 + 1, "start": "gone", "kind": "claude", "log": log}
+        self.once()
+        self.assertEqual(self.calls("claude"), [])
+        self.assertIsNotNone(self.state()["limit"])
+
+    def test_broken_run_does_not_stop_the_others(self):
+        broken = "20200101-000000-abcdef"
+        core.private_dir(core.run_dir(broken))
+        with open(core.state_path(broken), "w") as fh:
+            fh.write("{")
+        self.modes(claude="finish")
+        self.assertEqual(self.once()["status"], "done")
+
+    def test_dry_run_changes_nothing(self):
+        before = self.state()
+        self.watcher().once(dry_run=True)
+        self.assertEqual(self.state(), before)
+        self.assertIn("resume (no living process)", self.lines[-1])
+
+
+class Limit(Watch):
+    def setUp(self):
+        super().setUp()
+        os.environ["FAKE_RESET"] = str(self.clock + 5000)
+
+    def test_waits_for_the_reset_and_continues(self):
+        self.modes(claude="limit,finish")
+        st = self.once()
+        self.assertEqual((st["status"], st["watch"]["no_progress"]), ("active", 0))
+        self.once()
+        self.assertEqual(len(self.calls("claude")), 1)
+        self.assertEqual(self.calls("codex"), [])
+        self.clock += 5000
+        self.assertEqual(self.once()["status"], "done")
+
+    def test_handoff_to_codex_finishes_the_run(self):
+        self.modes(claude="limit", codex="work,approve", gemini="approve")
+        st = self.once(on_limit="handoff")
+        self.assertEqual(st["status"], "done", self.lines)
+        self.assertEqual((len(self.calls("codex")), len(self.calls("gemini"))), (1, 1))  # not its own reviewer
+        self.assertIn("workspace-write", self.calls("codex")[0]["argv"])
+        self.assertEqual(st["decisions"][-1]["by"], "codex")
+        for part in ("Build the thing", "test -f done.txt", "Working directory"):
+            self.assertIn(part, self.prompt("codex"))
+
+    def test_handoff_falls_back_to_gemini(self):
+        self.modes(claude="limit", codex="fail,approve", gemini="work")
+        st = self.once(on_limit="handoff")
+        self.assertEqual(st["status"], "done", self.lines)
+        self.assertEqual(st["authors"], ["claude", "codex", "gemini"])
+
+    def test_failed_handoff_waits_for_claude(self):
+        self.modes(claude="limit,finish", codex="fail,approve", gemini="fail")
+        self.assertEqual(self.once(on_limit="handoff")["status"], "active")
+        self.clock += 5000
+        self.assertEqual(self.once(on_limit="handoff")["status"], "done", self.lines)
+        self.assertIn("Meanwhile codex, gemini worked", self.prompt("claude", 2))
+
+    def test_useless_handoffs_end_as_stalled(self):
+        os.environ["FAKE_RESET"] = str(self.clock + 500000)
+        self.modes(claude="limit", codex="idle")
+        for _ in range(5):
+            st = self.once(on_limit="handoff")
+        # The first one turns the gate from open to failed, which is new; three more bring nothing.
+        self.assertEqual((st["status"], len(self.calls("codex"))), ("stalled", 4))
+
+    def test_claude_only_run_is_never_handed_over(self):
+        self.ceo("no-handoff")
+        self.clock += 1000
+        self.modes(claude="limit")
+        self.once(on_limit="handoff")
+        self.assertEqual(self.calls("codex") + self.calls("gemini"), [])
+        self.assertEqual(self.state()["status"], "active")
+
+    def test_nothing_to_measure_means_no_handoff(self):
+        self.ceo("gate", "remove", "g1", "--reason", "x")
+        self.clock += 1000
+        self.modes(claude="limit")
+        self.once(on_limit="handoff")
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_a_limit_that_never_ends_is_given_up(self):
+        self.modes(claude="limit")
+        for _ in range(4):
+            os.environ["FAKE_RESET"] = "0"
+            st = self.once(max_limit_retries=2, limit_retry_seconds=10)
+        self.assertEqual((st["status"], len(self.calls("claude"))), ("stalled", 2))
+
+
+class LimitParsing(unittest.TestCase):
+    now = 1798113600.0  # Thu 2026-12-24 12:00 UTC
+
+    def test_messages(self):
+        cases = {
+            "You've hit your session limit · resets 3:45pm (UTC)": 1798127100,
+            "You've hit your weekly limit · resets 9am (Europe/Berlin) · out of usage credits": 1798185600,
+            "You've hit your weekly limit · resets Mon 12:00am (UTC)": 1798416000,
+            "You've hit your Opus limit · resets Jan 2 at 9am (UTC)": 1798880400,
+        }
+        for text, expected in cases.items():
+            self.assertEqual(limits.from_text(text, self.now), expected, text)
+        for text in ("no limit", "resets soon", "resets 9am (Mars/Base)"):
+            self.assertIsNone(limits.from_text(text, self.now), text)
+
+    def test_stream(self):
+        event = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 5}}
+        good, bad = {"type": "result", "is_error": False}, {"type": "result", "is_error": True, "result": "boom"}
+
+        def judge(*lines):
+            return limits.from_stream("noise\n" + "\n".join(map(json.dumps, lines)))
+        self.assertEqual(judge(event, bad), (True, 5))
+        self.assertEqual(judge(event, good), (False, None))
+        self.assertEqual(judge(event), (True, 5))
+        self.assertEqual(judge(bad), (False, None))
+        self.assertEqual(judge(dict(bad, api_error_status=429)), (True, None))
+        self.assertEqual(judge(dict(event, rate_limit_info={"status": "allowed", "resetsAt": 5})), (False, None))
+
+
+class Program(Watch):
+    def test_once_as_a_real_process(self):
+        self.modes(claude="finish")
+        out = subprocess.run([sys.executable, os.path.join(SCRIPTS, "ceo_watch.py"), "--once"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        # The real clock is behind the test clock, so the run counts as changed moments ago.
+        self.assertIn(b"nothing to do (changed moments ago)", out.stdout)
+
+    def test_broken_configuration_is_refused(self):
+        for text in ("{", '{"watch": {"on_limit": "sometimes"}}'):
+            with open(os.path.join(core.home(), "config.json"), "w") as fh:
+                fh.write(text)
+            out = subprocess.run([sys.executable, os.path.join(SCRIPTS, "ceo_watch.py"), "--once"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(out.returncode, 2, out.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

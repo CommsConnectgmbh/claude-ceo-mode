@@ -1,0 +1,42 @@
+{
+  "description": "claude-ceo-mode: hold a CEO run open until its evidence is complete",
+  "hooks": {
+    "UserPromptExpansion": [
+      {
+        "matcher": "^(ceo|ceo-mode:ceo)$",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 120 }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}
