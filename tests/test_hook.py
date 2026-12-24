@@ -128,6 +128,58 @@ class Stop(Case):
         self.assertEqual(self.state()["status"], "active")
         self.assertEqual(self.fire(background_tasks=[])["decision"], "block")
 
+    def test_background_work_that_never_ends_is_not_awaited_forever(self):
+        self.config(max_background_wait_seconds=600)
+        self.start()
+        self.gate()
+        self.fire(background_tasks=[TASK])
+        self.assertNotIn("decision", self.fire(background_tasks=[TASK]))
+        self.clock += 601
+        out = [self.fire(background_tasks=[TASK]) for _ in range(6)]
+        self.assertEqual(out[0]["decision"], "block")
+        self.assertIn("Do not wait", out[0]["reason"])
+        self.assertEqual(self.state()["status"], "stalled")
+
+    def test_new_work_beside_an_old_server_may_be_awaited(self):
+        self.config(max_background_wait_seconds=600)
+        self.start()
+        self.gate()
+        self.fire(background_tasks=[TASK])
+        self.clock += 601
+        both = [TASK, dict(TASK, id="b2", description="long build")]
+        self.assertEqual(self.fire(background_tasks=both)["decision"], "block")
+        self.assertNotIn("decision", self.fire(background_tasks=both))
+
+    def test_the_session_is_woken_when_the_wait_is_over(self):
+        self.config(max_background_wait_seconds=600)
+        self.start()
+        self.gate()
+        payload = {"hook_event_name": "Stop", "session_id": self.session, "background_tasks": [TASK]}
+
+        def sleep(seconds):
+            self.clock += 200
+        with mock.patch.object(hook.time, "sleep", sleep):
+            self.assertIsNone(hook.wake(dict(payload, background_tasks=[])))
+            begin = self.clock
+            self.fire(background_tasks=[TASK])
+            self.assertIsNone(hook.wake(payload))  # was held back, so nobody is waiting
+            self.fire(background_tasks=[TASK])
+            self.assertIn("test suite", hook.wake(payload))
+            self.assertEqual(self.clock, begin + 600)
+            self.assertIsNone(hook.wake(payload))  # only once
+
+    def test_the_waking_hook_ends_with_the_code_claude_code_expects(self):
+        payload = json.dumps({"hook_event_name": "Stop", "session_id": self.session, "background_tasks": [TASK]})
+        for message, code in ((None, 0), ("wake up", 2)):
+            with mock.patch.object(hook, "wake", return_value=message), mock.patch("sys.stdin", io.StringIO(payload)), \
+                    mock.patch("sys.argv", ["ceo_hook.py", "wake"]), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(hook.main(), code)
+            self.assertEqual(err.getvalue().strip(), message or "")
+        with open(os.path.join(os.path.dirname(SCRIPTS), "..", "..", "hooks", "hooks.json")) as fh:
+            waking = json.load(fh)["hooks"]["Stop"][0]["hooks"][1]
+        self.assertTrue(waking["asyncRewake"] and waking["command"].endswith(" wake"))
+
     def test_ended_background_work_and_recurring_jobs_are_no_excuse(self):
         self.start()
         cron = {"id": "c", "schedule": "0 9 * * *", "recurring": True}
@@ -252,7 +304,8 @@ class SessionEvents(Case):
         self.addCleanup(other.communicate)
         with core.edit(run_id) as st:
             st["runner"] = dict(core.identify(other.pid), kind="codex")
-        self.assertIn("WARNING: codex", self.fire("SessionStart")["systemMessage"])
+        self.assertIn("codex", self.fire("SessionStart")["systemMessage"])
+        self.assertTrue(self.state()["runner"]["yield"])  # the watcher has to end its child
 
     def test_limit_is_remembered_with_its_reset_time(self):
         self.start()

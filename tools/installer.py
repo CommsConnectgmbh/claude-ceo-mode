@@ -20,6 +20,7 @@ SOURCE = os.path.join(REPO, "skills", "ceo")
 FILES = ["SKILL.md"] + ["scripts/" + n for n in (
     "ceo.py", "ceo_agents.py", "ceo_core.py", "ceo_hook.py", "ceo_limits.py", "ceo_watch.py")]
 MANIFEST = ".ceo-mode-install.json"
+BACKUP = ".bak-ceo-mode"
 
 
 class InstallError(Exception):
@@ -38,9 +39,12 @@ def read(path):
         return None
 
 
-def write(path, data, mode=0o600):
-    """Atomic, keeps the mode of an existing file and follows a symlinked settings.json."""
-    path = os.path.realpath(path)
+ANYTHING = object()
+
+
+def write(path, data, mode=0o600, expected=ANYTHING):
+    """Atomic, keeps the mode of an existing file. With expected (the content read earlier) an edit made by
+    somebody else in the meantime is never overwritten."""
     if os.path.exists(path):
         mode = stat.S_IMODE(os.stat(path).st_mode)
     fd, tmp = tempfile.mkstemp(prefix=".tmp-ceo-", dir=os.path.dirname(path))
@@ -48,11 +52,24 @@ def write(path, data, mode=0o600):
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         os.chmod(tmp, mode)
+        unchanged(path, expected)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def unchanged(path, expected):
+    if expected is not ANYTHING and read(path) != expected:
+        raise InstallError("%s was changed by another program just now. It was left alone; please run this again." % path)
+
+
+def refuse_links(target):
+    """Everything we write or delete has to be inside our own real directory."""
+    for path in (target, os.path.join(target, "scripts")):
+        if os.path.islink(path):
+            raise InstallError("%s is a symbolic link. Nothing was changed." % path)
 
 
 def parse_settings(raw, path):
@@ -85,7 +102,10 @@ def our_hooks(target):
 
 
 def is_ours(hook, target):
-    return isinstance(hook, dict) and os.path.join(target, "scripts", "ceo_hook.py") in str(hook.get("command", ""))
+    """Exactly a command we install. A wrapper somebody built around our script is theirs.
+    If a command in hooks.json ever changes, the old form has to be added here for upgrades."""
+    return isinstance(hook, dict) and hook.get("type") == "command" and hook.get("command") in {
+        h["command"] for groups in our_hooks(target).values() for g in groups for h in g["hooks"]}
 
 
 def without_ours(data, target, had):
@@ -118,14 +138,15 @@ def load_manifest(target):
         return None
     try:
         value = json.loads(raw.decode("utf-8"))
-        return value if isinstance(value, dict) else {}
+        return value if isinstance(value, dict) and isinstance(value.get("had"), dict) else {}
     except ValueError:
         return {}
 
 
 def install(base):
     target = os.path.join(base, "skills", "ceo")
-    settings = os.path.join(base, "settings.json")
+    settings = os.path.realpath(os.path.join(base, "settings.json"))  # may be a link into a dotfiles directory
+    refuse_links(target)
     manifest = load_manifest(target)
     if os.path.lexists(target) and manifest is None and (not os.path.isdir(target) or os.listdir(target)):
         raise InstallError("%s exists and is not from this project. Nothing was changed." % target)
@@ -138,13 +159,12 @@ def install(base):
                  for h in g.get("hooks", []))
     # Entries of ours that are still there mean: what we remembered about the time before is still valid.
     if hooked and "had" in old:
-        had, existed, backup = old["had"], old.get("existed", True), old.get("backup")
+        had, existed, backup = old["had"], old.get("existed", True), bool(old.get("backup"))
     else:
         had = {"hooks": "hooks" in data, "events": sorted(data.get("hooks", {}))}
-        existed, backup = raw is not None, None
-        if raw is not None:
-            backup = settings + ".bak-ceo-mode"
-            write(backup, raw, stat.S_IMODE(os.stat(settings).st_mode))
+        existed = backup = raw is not None
+        if backup:
+            write(settings + BACKUP, raw, stat.S_IMODE(os.stat(settings).st_mode))
     merged = without_ours(data, target, had)
     for event, groups in our_hooks(target).items():
         merged.setdefault("hooks", {}).setdefault(event, []).extend(groups)
@@ -154,48 +174,50 @@ def install(base):
         write(os.path.join(target, name), read(os.path.join(SOURCE, name)), 0o644)
     changed = merged != data
     after = dump(merged) if changed else raw
-    record = {"files": FILES, "had": had, "existed": existed, "backup": backup, "settings_sha": sha(after)}
+    record = {"had": had, "existed": existed, "backup": backup, "settings_sha": sha(after)}
     if not changed and "settings_sha" in old:
         record["settings_sha"] = old["settings_sha"]
     write(os.path.join(target, MANIFEST), dump(record), 0o600)
     if changed:
-        write(settings, after)
+        write(settings, after, expected=raw)
     print("Installed: %s" % target)
     print("Hooks in %s: %s" % (settings, "added" if changed else "already up to date"))
     if backup and changed:
-        print("Backup: " + backup)
+        print("Backup: " + settings + BACKUP)
     print("Start a new Claude Code session, then type: /ceo <task>")
     print("The watcher is not running. To start it, see docs/watcher.md.")
 
 
 def uninstall(base):
     target = os.path.join(base, "skills", "ceo")
-    settings = os.path.join(base, "settings.json")
+    settings = os.path.realpath(os.path.join(base, "settings.json"))  # may be a link into a dotfiles directory
+    refuse_links(target)
     manifest = load_manifest(target)
     raw = read(settings)
     data = parse_settings(raw, settings)
     info = manifest or {}
     if raw is not None:
-        backup = read(info["backup"]) if info.get("backup") else None
+        backup = read(settings + BACKUP) if info.get("backup") else None
         untouched = info.get("settings_sha") == sha(raw)
         cleaned = without_ours(data, target, info.get("had", {}))
         if cleaned == data:
             print("No hooks of ours in %s." % settings)
-        elif untouched and info.get("existed") is False:
-            os.unlink(os.path.realpath(settings))
+        elif untouched and info.get("existed") is False and not cleaned:
+            unchanged(settings, raw)
+            os.unlink(settings)
             print("Removed %s, which the installation had created." % settings)
-        elif untouched and backup is not None and parse_settings(backup, info["backup"]) == cleaned:
-            write(settings, backup)
+        elif untouched and backup is not None and parse_settings(backup, settings + BACKUP) == cleaned:
+            write(settings, backup, expected=raw)
             print("Restored %s exactly as it was before." % settings)
         else:
-            write(settings, dump(cleaned))
+            write(settings, dump(cleaned), expected=raw)
             print("Removed our hooks from %s; your later changes stay." % settings)
     if manifest is None:
         print("No installation found in %s." % target)
         return
-    for name in list(info.get("files", FILES)) + [MANIFEST]:
+    for name in FILES + [MANIFEST]:  # never from the manifest: anybody could have written that
         path = os.path.join(target, name)
-        if os.path.normpath(name) == name and not name.startswith("..") and os.path.isfile(path):
+        if os.path.lexists(path) and not os.path.isdir(path):
             os.unlink(path)
     shutil.rmtree(os.path.join(target, "scripts", "__pycache__"), ignore_errors=True)
     for folder in (os.path.join(target, "scripts"), target):
@@ -203,8 +225,8 @@ def uninstall(base):
             os.rmdir(folder)
     print("Removed the skill. Run records stay in %s; delete them yourself if you no longer need them."
           % os.path.join(base, "ceo"))
-    if info.get("backup") and os.path.exists(info["backup"]):
-        print("The settings backup stays: " + info["backup"])
+    if info.get("backup") and os.path.exists(settings + BACKUP):
+        print("The settings backup stays: " + settings + BACKUP)
 
 
 def main():

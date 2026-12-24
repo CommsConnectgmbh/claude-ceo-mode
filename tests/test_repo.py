@@ -55,6 +55,12 @@ class Repo(unittest.TestCase):
             for name in ([key + "." + k for k in value] if isinstance(value, dict) else [key]):
                 self.assertIn("`%s`" % name, text)
 
+    def test_documented_commands_match_the_defaults(self):
+        import ceo_core
+        text = read("docs", "configuration.md")
+        for name, command in ceo_core.DEFAULTS["commands"].items():
+            self.assertIn("| `commands.%s` | `%s` |" % (name, " ".join(command)), text)
+
     def test_actions_are_pinned_and_read_only(self):
         text = read(".github", "workflows", "ci.yml")
         uses = re.findall(r"uses:\s*(\S+)", text)

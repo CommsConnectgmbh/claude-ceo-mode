@@ -155,7 +155,7 @@ class Gates(Case):
             self.assertIsNone(core.proc_start(int(fh.read())))
 
     def test_check_does_not_inherit_the_session(self):
-        os.environ.update(CLAUDE_CODE_SESSION_ID="s", CLAUDECODE="1", CLAUDE_PID="1")
+        os.environ.update(CLAUDE_CODE_SESSION_ID=self.session, CLAUDECODE="1", CLAUDE_PID="1")
         self.gate(check='test -z "$CLAUDE_CODE_SESSION_ID$CLAUDECODE$CLAUDE_PID" && test -n "$CLAUDE_CONFIG_DIR"')
         self.ceo("check")
 
@@ -178,6 +178,70 @@ class Gates(Case):
         text = self.ceo("finish", code=1)
         self.assertIn("a valid approving review", text)
         self.assertNotIn("DONE", text)
+
+
+class Sessions(Case):
+    """One session works on one run, and only its own Claude writes to it."""
+
+    def test_an_old_run_cannot_come_back_beside_a_new_one(self):
+        old = self.start()
+        self.gate()
+        self.ceo("stop")
+        new = self.start()
+        self.assertIn(new, self.ceo("resume", "--run", old, code=2))
+        self.assertEqual(self.state(old)["status"], "stopped")
+        self.ceo("stop")
+        self.ceo("resume", "--run", old)
+        self.assertEqual(core.run_for_session(self.session), old)  # the hooks follow the resumed run
+        self.assertEqual(self.fire()["decision"], "block")
+
+    def test_unblock_cannot_bring_an_old_run_back_either(self):
+        old = self.start()
+        self.gate()
+        self.ceo("block", "g1", "--reason", "r", "--needs", "n")
+        self.ceo("finish", code=3)
+        self.start()
+        self.assertIn("already works on", self.ceo("unblock", "g1", "--run", old, code=2))
+        self.assertEqual(self.state(old)["status"], "blocked")
+
+    def test_a_fork_that_remembers_the_old_session_id_cannot_write(self):
+        run_id = self.start()
+        self.gate()
+        os.environ.update(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="the-fork")
+        before = self.state(run_id)
+        for args in (["check"], ["decide", "x", "--why", "y"], ["review"], ["finish"], ["start", "task"]):
+            self.assertIn("another session", self.ceo(*args, code=2))
+        self.assertEqual(self.state(run_id), before)
+        self.ceo("status")  # reading is fine
+        self.assertIsNone(self.fire(session_id="the-fork"))
+        os.environ["CLAUDE_CODE_SESSION_ID"] = self.session
+        self.ceo("check", code=1)
+
+    def test_changing_the_directory_keeps_the_protection(self):
+        self.start()
+        self.gate()
+        self.assertEqual(self.fire(cwd=self.mkdir("project/sub"))["decision"], "block")
+        self.assertEqual(self.fire(cwd=self.mkdir("worktree"))["decision"], "block")
+
+
+class ParallelChecks(Case):
+    def test_exit_code_and_output_come_from_the_same_run(self):
+        run_id = self.start()
+        with open(os.path.join(self.tmp, "n"), "w") as fh:
+            fh.write("0")
+        self.gate(check="n=$(cat ../n); echo $((n+1)) > ../n; mkdir ../busy || exit 9; "
+                        "echo begin $n; sleep 0.4; echo end $n; rmdir ../busy; exit $n")
+        found = []
+
+        def run():
+            found.append(core.run_check(run_id, "g1", core.signing_key(), core.load_config()))
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        for evidence in found:
+            n = evidence["exit"]
+            self.assertEqual(evidence["tail"].split("\n")[:2], ["begin %d" % n, "end %d" % n])
+        self.assertEqual(sorted(e["exit"] for e in found), [0, 1])
 
 
 class WorkState(Case):
@@ -216,6 +280,23 @@ class WorkState(Case):
             self.assertEqual(self.fingerprint(), first)
             self.write("a.txt", "2")
             self.assertNotEqual(self.fingerprint(), first)
+
+    def test_changes_inside_a_submodule_count(self):
+        self.init_git()
+        inner = self.mkdir("inner")
+        run = lambda *a, cwd: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",  # noqa: E731
+                                              "protocol.file.allow=always", *a], cwd=cwd, check=True,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run("init", "-q", cwd=inner)
+        run("commit", "-q", "--allow-empty", "-m", "x", cwd=inner)
+        run("submodule", "add", inner, "sub", cwd=self.project)
+        run("commit", "-qm", "sub", cwd=self.project)
+        self.start()
+        seen = [self.fingerprint()]
+        for text in ("1", "2"):
+            self.write("sub/new.txt", text)
+            seen.append(self.fingerprint())
+        self.assertEqual(len(set(seen)), 3)
 
     def test_own_state_inside_the_project_is_ignored(self):
         os.environ["CEO_HOME"] = os.path.join(self.project, "state")

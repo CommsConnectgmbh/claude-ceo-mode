@@ -10,6 +10,7 @@ settings and by commands.claude_resume in config.json.
 """
 
 import argparse
+import contextlib
 import os
 import subprocess
 import sys
@@ -33,21 +34,29 @@ reason. Use the ceo.py commands from the skill with --session %(session)s.
 class Watcher:
     def __init__(self, config, log=print, poll=2.0):
         self.config, self.watch, self.log, self.poll = config, config["watch"], log, poll
+        self.reported = set()  # stalled runs, each mentioned once
+
+    def taken(self, st):
+        """Why nobody may start anything for this run right now, or None."""
+        if st["status"] != "active":
+            return st["status"]
+        if core.run_for_session(st["session"]) != st["id"]:
+            return "its session works on another run now"
+        for name in ("runner", "owner"):
+            if core.alive(st[name]):
+                return "%s process %s is alive" % (name, st[name]["pid"])
+        pid = core.session_in_use(st["session"], st.get("config_dir") or os.path.expanduser("~/.claude"))
+        return "session is open in process %s" % pid if pid else None
 
     # What to do with a run. Pure decision, no side effects.
     def decide(self, st):
         """Returns (action, why); action is skip, resume, handoff or stall."""
         now, watch = core.now(), st["watch"]
-        if st["status"] != "active":
-            return "skip", st["status"]
-        for name in ("runner", "owner"):
-            if core.alive(st.get(name)):
-                return "skip", "%s process %s is alive" % (name, st[name]["pid"])
+        taken = self.taken(st)
+        if taken:
+            return "skip", taken
         if now - st["updated_at"] < self.watch["quiet_seconds"]:
             return "skip", "changed moments ago"
-        pid = core.session_in_use(st["session"], st.get("config_dir") or os.path.expanduser("~/.claude"))
-        if pid:
-            return "skip", "session is open in process %s" % pid
         if not st.get("owner") and not st.get("runner"):
             return "skip", "owner process unknown; continue it once by hand: claude --resume %s" % st["session"]
         if watch["no_progress"] >= self.watch["max_resumes_without_progress"]:
@@ -96,61 +105,60 @@ class Watcher:
         if st["status"] == "active" and runner and not core.alive(runner):
             self.conclude(run_id, runner.get("log"), runner.get("kind"))
 
-    def claim(self, run_id, kind, why):
-        """Take the run under the state lock, after checking once more that nobody else has it."""
-        key, work = core.signing_key(), core.work_state(core.load(run_id))
-        with core.edit(run_id) as st:
-            action, reason = self.decide(st)
-            if action != kind:
-                raise core.CeoError("not started, the situation changed: " + reason)
-            st["runner"] = dict(core.identify(os.getpid()) or {}, kind="watcher")
-            st["watch"]["total"] += 1
-            core.is_progress(st, core.evaluate(st, key, work), st["watch"])  # note the starting point
-            core.event(st, "watcher " + kind, why=why)
-        return st
-
-    def set_runner(self, run_id, pid, kind, log=None):
-        with core.edit(run_id) as st:
-            st["runner"] = dict(core.identify(pid) or {"pid": pid, "start": "gone"}, kind=kind, log=log)
-
     # Continue the Claude session.
     def resume(self, run_id):
-        st = self.claim(run_id, "resume", "no living process")
-        folder = core.private_dir(os.path.join(core.run_dir(run_id), "logs"))
-        base = os.path.join(folder, "claude-%s-%d" % (time.strftime("%Y%m%d-%H%M%S"), st["watch"]["total"]))
-        log, prompt = base + ".jsonl", base + ".prompt"
-        others = [p for p in st["authors"] if p != "claude"]
-        core.write_atomic(prompt, RESUME_PROMPT % {
-            "session": st["session"], "status": core.describe(st, core.evaluate(st, core.signing_key())),
-            "others": "Meanwhile %s worked on the files. Read the diff.\n" % ", ".join(others) if others else ""})
-        argv = [a.replace("{session}", st["session"]) for a in self.config["commands"]["claude_resume"]]
-        self.log("%s: continuing session %s" % (run_id, st["session"]))
-        # Output goes to files, not pipes: the child survives if this watcher is stopped.
-        try:
-            with open(prompt, "rb") as stdin, core.open_private(log) as out, core.open_private(log + ".err") as err:
-                proc = subprocess.Popen(argv, cwd=st["cwd"], stdin=stdin, stdout=out, stderr=err,
-                                        env=core.clean_env(st), start_new_session=True)
-        except OSError as exc:
-            self.log("%s: cannot start %s: %s" % (run_id, argv[0], exc))
+        key, work = core.signing_key(), core.work_state(core.load(run_id))
+        # From the last look until the process exists, nobody else can stop, resume or take over the run.
+        with core.claim(run_id) as st:
+            action, reason = self.decide(st)
+            if action != "resume":
+                raise core.CeoError("not started, the situation changed: " + reason)
+            ev = core.evaluate(st, key, work)
+            core.is_progress(st, ev, st["watch"])  # note the starting point
+            st["watch"]["total"] += 1
+            core.event(st, "watcher resume")
+            folder = core.private_dir(os.path.join(core.run_dir(run_id), "logs"))
+            base = os.path.join(folder, "claude-%s-%d" % (time.strftime("%Y%m%d-%H%M%S"), st["watch"]["total"]))
+            log, prompt = base + ".jsonl", base + ".prompt"
+            others = [p for p in st["authors"] if p != "claude"]
+            core.write_atomic(prompt, RESUME_PROMPT % {
+                "session": st["session"], "status": core.describe(st, ev),
+                "others": "Meanwhile %s worked on the files. Read the diff.\n" % ", ".join(others) if others else ""})
+            argv = [a.replace("{session}", st["session"]) for a in self.config["commands"]["claude_resume"]]
+            self.log("%s: continuing session %s" % (run_id, st["session"]))
+            # Output goes to files, not pipes: the child survives if this watcher is stopped.
+            proc = None
+            try:
+                with open(prompt, "rb") as stdin, core.open_private(log) as out, core.open_private(log + ".err") as err:
+                    proc = subprocess.Popen(argv, cwd=st["cwd"], stdin=stdin, stdout=out, stderr=err,
+                                            env=core.clean_env(st), start_new_session=True)
+                st["runner"] = dict(core.identify(proc.pid) or {"pid": proc.pid, "start": "gone"}, kind="claude", log=log)
+            except OSError as exc:
+                self.log("%s: cannot start %s: %s" % (run_id, argv[0], exc))
+        if not proc:
             return self.conclude(run_id, None, "claude")
-        self.set_runner(run_id, proc.pid, "claude", log)
-        self.wait(proc, log)
+        self.wait(run_id, proc, log)
         self.log("%s: claude ended with exit %s" % (run_id, proc.returncode))
         return self.conclude(run_id, log, "claude")
 
-    def wait(self, proc, log):
-        """Wait without a total limit, but not for a process that has been silent for too long."""
+    def wait(self, run_id, proc, log):
+        """Wait without a total limit, but not for a process that has been silent for too long or whose run the
+        user has stopped or taken over."""
         size, last = -1, time.monotonic()
         while True:
             try:
                 proc.wait(timeout=self.poll)
                 return
             except subprocess.TimeoutExpired:
-                current = os.path.getsize(log)
+                current, why = os.path.getsize(log), None
+                with contextlib.suppress(core.CeoError):
+                    why = core.withdrawn(core.load(run_id))
                 if current != size:
                     size, last = current, time.monotonic()
                 elif time.monotonic() - last > self.watch["idle_timeout_seconds"]:
-                    self.log("no output for too long, ending our own child %d" % proc.pid)
+                    why = why or "no output for too long"
+                if why:
+                    self.log("%s: %s, ending our own child %d" % (run_id, why, proc.pid))
                     core.kill_group(proc)
                     return
 
@@ -163,12 +171,12 @@ class Watcher:
         with core.edit(run_id) as st:
             # The hook of the ended child may have noted the limit as well, with a better reset time.
             hook_limit = claude and st.get("limit") and st["limit"]["until"] > core.now()
+            why = core.withdrawn(st)
             st["runner"] = None
-            if st["status"] != "active":
-                self.log("%s: %s" % (run_id, st["status"]))
-                return "ended", st["status"]
-            ev = core.evaluate(st, key, work)
-            outcome = core.settle(st, ev)
+            if st["status"] != "active" or why:
+                self.log("%s: %s" % (run_id, why or st["status"]))
+                return "ended", why or st["status"]
+            outcome, ev = core.settle(st, key, work)
             if outcome:
                 self.log("%s: %s" % (run_id, outcome))
                 return "ended", outcome
@@ -196,8 +204,8 @@ class Watcher:
     # Let another provider continue while Claude is limited.
     def handoff(self, run_id, why):
         key, work = core.signing_key(), core.work_state(core.load(run_id))
-        with core.edit(run_id) as st:
-            if st["status"] != "active" or core.alive(st.get("runner")) or core.alive(st.get("owner")):
+        with core.claim(run_id) as st:
+            if self.taken(st):
                 return
             core.is_progress(st, core.evaluate(st, key, work), st["watch"])
             order = self.handoff_order(st)
@@ -206,12 +214,13 @@ class Watcher:
         worked = False
         for provider in order:
             self.log("%s: handing over to %s (%s)" % (run_id, provider, why))
-            problem = agents.handoff(run_id, provider, self.config,
-                                     lambda pid, name=provider: self.set_runner(run_id, pid, name))
+            problem = agents.handoff(run_id, provider, self.config)
             if not problem:
                 worked = True
                 break
             self.log("%s: %s failed: %s" % (run_id, provider, problem))
+            if core.withdrawn(core.load(run_id)):
+                break
         if not worked:
             with core.edit(run_id) as st:
                 st["runner"] = None
@@ -228,6 +237,8 @@ class Watcher:
     def judge(self, run_id):
         """The other provider has no hook, so checks and review are started here."""
         with core.edit(run_id) as st:
+            if core.withdrawn(st):
+                return
             st["runner"] = dict(core.identify(os.getpid()) or {}, kind="watcher")
         try:
             record = agents.review(run_id, self.config, lambda text: self.log("%s: %s" % (run_id, text)))
@@ -249,15 +260,27 @@ class Watcher:
             except core.CeoError as exc:
                 self.log("%s: skipped: %s" % (run_id, exc))
                 continue
+            if st["status"] == "stalled" and run_id not in self.reported:
+                self.reported.add(run_id)
+                why = next((e.get("why") for e in reversed(st["events"]) if e["event"] == "stalled"), "")
+                self.log("%s: stalled, not finished (%s). Only the user continues it: /ceo resume" % (run_id, why))
             if st["status"] == "active":
                 yield run_id, st
+
+    def assess(self, run_id, st):
+        """decide(), but a problem with one run never ends the watcher."""
+        try:
+            return self.decide(st)
+        except Exception as exc:
+            self.log("%s: internal problem: %s: %s" % (run_id, type(exc).__name__, exc))
+            return "skip", "internal problem"
 
     def once(self, only=None, dry_run=False):
         jobs = []
         gate = threading.Semaphore(max(1, int(self.watch["max_parallel"])))
         for run_id, st in self.candidates(only):
             if dry_run:
-                self.log("%s: %s (%s)" % ((run_id,) + self.decide(st)))
+                self.log("%s: %s (%s)" % ((run_id,) + self.assess(run_id, st)))
                 continue
             jobs.append(self.launch(run_id, gate))
         for job in jobs:
@@ -282,7 +305,7 @@ class Watcher:
         while True:
             jobs = {k: t for k, t in jobs.items() if t.is_alive()}
             for run_id, st in self.candidates(only):
-                if run_id not in jobs and self.decide(st)[0] != "skip":
+                if run_id not in jobs and self.assess(run_id, st)[0] != "skip":
                     jobs[run_id] = self.launch(run_id, gate)
             time.sleep(self.watch["interval_seconds"])
 

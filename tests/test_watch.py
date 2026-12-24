@@ -3,7 +3,9 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
+from unittest import mock
 
 from helpers import SCRIPTS, Case, core
 
@@ -169,6 +171,138 @@ class Resume(Watch):
         self.watcher().once(dry_run=True)
         self.assertEqual(self.state(), before)
         self.assertIn("resume (no living process)", self.lines[-1])
+
+
+class Claim(Watch):
+    """Watcher, user and stop agree on one claim per session, and the user goes first."""
+
+    def during_start(self, action):
+        """Run action between the watcher's decision and the start of its process."""
+        watcher, real = self.watcher(), core.work_state
+
+        def work_state(st):
+            with mock.patch.object(core, "work_state", real):
+                action()
+            return real(st)
+        with mock.patch.object(core, "work_state", work_state):
+            return watcher.supervise(self.run_id)
+
+    def test_stop_during_the_start_wins(self):
+        self.during_start(lambda: self.state()["status"] == "stopped" or self.ceo("stop"))
+        self.assertEqual(self.calls("claude"), [])
+        self.assertEqual(self.state()["status"], "stopped")
+
+    def test_user_who_continues_during_the_start_wins(self):
+        os.environ["CLAUDE_PID"] = str(self.living().pid)
+        self.during_start(lambda: self.fire("SessionStart", source="resume"))
+        self.assertEqual(self.calls("claude"), [])
+
+    def test_stop_and_resume_wait_for_a_start_in_progress(self):
+        self.modes(claude="hang")
+        order, real = [], subprocess.Popen
+
+        def popen(argv, **options):
+            if "--resume" in argv:
+                thread.start()
+                time.sleep(0.3)
+                order.append("started")
+            return real(argv, **options)
+
+        def stop():
+            self.ceo("stop")
+            order.append("stopped")
+        thread = threading.Thread(target=stop)
+        with mock.patch.object(ceo_watch.subprocess, "Popen", popen):
+            self.once()
+        thread.join()
+        self.assertEqual(order, ["started", "stopped"])
+        self.assertEqual(self.state()["status"], "stopped")  # and the child was ended, or once() would hang
+        self.assertIsNone(core.session_in_use(self.session))
+
+    def takeover(self, name, **watch):
+        self.modes(**{name: "hang"})
+        user = self.living()
+        thread = threading.Thread(target=self.watcher(**watch).once)
+        begun = time.monotonic()
+        thread.start()
+        while not self.calls(name) or (self.state().get("runner") or {}).get("kind") != name:
+            time.sleep(0.02)
+        os.environ["CLAUDE_PID"] = str(user.pid)
+        self.assertIn(name, self.fire("SessionStart", source="resume")["systemMessage"])
+        thread.join(20)
+        self.assertLess(time.monotonic() - begun, 15)
+        self.assertIsNone(core.proc_start(self.calls(name)[0]["pid"]))
+        self.assertIsNone(user.poll())
+        st = self.state()
+        self.assertEqual((st["status"], st["runner"], st["owner"]["pid"]), ("active", None, user.pid))
+        return st
+
+    def test_user_who_continues_later_gets_the_session(self):
+        self.assertEqual(self.takeover("claude")["watch"]["no_progress"], 0)
+
+    def test_user_who_continues_during_a_handoff_gets_the_session(self):
+        with core.edit(self.run_id) as st:
+            st["limit"] = {"until": self.clock + 9000, "error": "rate_limit", "at": ""}
+        self.clock += 1000
+        with mock.patch.object(ceo_watch.agents, "POLL", 0.05):
+            self.takeover("codex", on_limit="handoff")
+        self.assertEqual(self.calls("gemini"), [])
+
+    def test_a_replaced_run_is_left_alone(self):
+        with open(core.pointer_path(self.session), "w") as fh:
+            fh.write("20200101-000000-abcdef")
+        self.watcher().once()
+        self.assertEqual(self.calls("claude"), [])
+        self.assertIn("another run", self.lines[-1])
+
+
+class Damage(Watch):
+    def test_damaged_details_are_reported_and_do_not_stop_the_loop(self):
+        good = self.run_id
+        path = core.state_path(good)
+        for key, value in (("watch", {}), ("progress", {"seen": 1}), ("limit", {"until": "soon"}), ("owner", 5),
+                           ("reviews", None), ("updated_at", "x"), ("authors", {})):
+            with self.subTest(key):
+                with open(path) as fh:
+                    text = fh.read()
+                with open(path, "w") as fh:
+                    json.dump(dict(json.loads(text), **{key: value}), fh)
+                with self.assertRaises(core.CorruptState):
+                    core.load(good)
+                with open(path, "w") as fh:
+                    fh.write(text)
+
+    def test_an_unexpected_error_in_one_run_does_not_end_the_watcher(self):
+        first = self.run_id
+        self.session = "second"
+        self.start()
+        second = core.run_for_session("second")
+        self.clock += 1000
+        watcher, real, seen = self.watcher(), ceo_watch.Watcher.decide, []
+
+        def decide(self, st):
+            seen.append(st["id"])
+            if st["id"] == min(first, second):
+                raise KeyError("no_progress")
+            return "skip", "fine"
+
+        class Done(Exception):
+            pass
+        with mock.patch.object(ceo_watch.Watcher, "decide", decide), \
+                mock.patch.object(ceo_watch.time, "sleep", side_effect=Done), self.assertRaises(Done):
+            watcher.forever()
+        self.assertEqual(set(seen), {first, second})
+        self.assertIn("internal problem", " ".join(self.lines))
+        self.assertIsNotNone(real)
+
+    def test_stalled_runs_are_reported_with_their_reason(self):
+        with core.edit(self.run_id) as st:
+            core.stall(st, "WHY-STALLED")
+        self.watcher().once(only=self.run_id, dry_run=True)
+        self.assertIn("WHY-STALLED", self.lines[-1])
+        self.assertIn("/ceo resume", self.lines[-1])
+        self.once()
+        self.assertEqual(self.calls("claude"), [])
 
 
 class Limit(Watch):

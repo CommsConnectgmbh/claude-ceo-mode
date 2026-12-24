@@ -7,7 +7,7 @@
 Lange Aufträge enden in Claude Code oft zu früh: mit einer Rückfrage, einem Zwischenbericht, „Tests laufen noch“, einem Absturz oder einem Nutzungslimit. `/ceo` ändert, wer über das Ende entscheidet. Das ist nicht mehr Claude. Das sind Befehle und ein zweites Modell.
 
 - **Gates:** Jedes zugesagte Ergebnis bekommt einen Befehl. Es zählt nur, wenn dieses Werkzeug ihn selbst ausgeführt hat und er mit 0 endete.
-- **Unabhängige Prüfung:** Ein anderes Modell prüft Auftrag, Gates, Änderungen und Entscheidungen. Jede spätere Änderung macht das Urteil ungültig.
+- **Unabhängige Prüfung:** Ein anderes Modell prüft Auftrag, Gates, Änderungen und Entscheidungen. Jede spätere Änderung macht das Urteil ungültig, und alle Prüfbefehle müssen auf genau dem geprüften Stand bestanden haben.
 - **Stop-Hook:** Hält die Sitzung offen, solange etwas fehlt, und gibt sie sichtbar frei, wenn nichts mehr vorangeht.
 - **Wächter (optional):** Setzt Aufträge nach einem Absturz fort, wartet das Ende eines Nutzungslimits ab oder übergibt an Codex oder Gemini.
 
@@ -49,7 +49,7 @@ Nutze nur einen der beiden Wege, sonst läuft jeder Hook doppelt. `./uninstall.s
 Ein Auftrag endet auf eine von vier Arten, und nur die erste heißt fertig:
 
 - **done:** alle Gates bestanden, gültige Freigabe durch den Prüfer
-- **blocked:** alles andere bestanden, der Rest braucht dich (Zugang, Geld, unumkehrbare Wirkung). Der Bericht nennt, was genau
+- **blocked:** alles andere bestanden, der Rest braucht dich (Zugang, Geld, unumkehrbare Wirkung). Der Bericht nennt, was genau. Hält eine Prüfung die Blockade für lösbar, geht die Arbeit weiter
 - **stalled:** kein Fortschritt über mehrere Versuche
 - **stopped:** von dir beendet
 
@@ -58,22 +58,24 @@ Ein Auftrag endet auf eine von vier Arten, und nur die erste heißt fertig:
 1. `/ceo` speichert deinen Wortlaut in `~/.claude/ceo`, außerhalb des Projekts und an diese Sitzung gebunden.
 2. Claude legt Gates fest, zum Beispiel `--outcome "Import verträgt leere Dateien" --check "pytest tests/test_import.py -k empty"`.
 3. Will Claude aufhören, sieht der Hook auf die Gates. Fehlt etwas, bekommt Claude die Liste und arbeitet weiter.
-4. `ceo.py review` führt alle Prüfbefehle erneut aus und fragt den Prüfer. Das Urteil ist an einen Hash aus Auftrag, Gates, Entscheidungen und Git-Stand gebunden.
+4. `ceo.py review` führt alle Prüfbefehle erneut aus, zweimal, falls einer davon Dateien schreibt, und fragt den Prüfer. Befehle, die bei jedem Lauf Dateien ändern, haben keinen gemeinsamen Stand und werden benannt. Das Urteil ist an einen Hash aus Auftrag, Gates, Entscheidungen und Git-Stand gebunden.
 5. Entfernte oder geänderte Gates, manuelle Gates und jede Entscheidung sieht der Prüfer.
 
-**Hintergrundarbeit:** Hört Claude auf, während eine Hintergrundaufgabe läuft, fragt der Hook einmal nach, ob sich das Warten lohnt. Beendet Claude den Zug erneut, darf die Sitzung warten, denn Claude Code weckt sie am Ende der Aufgabe.
+**Hintergrundarbeit:** Hört Claude auf, während eine Hintergrundaufgabe läuft, fragt der Hook einmal nach, ob sich das Warten lohnt. Beendet Claude den Zug erneut, darf die Sitzung warten, denn Claude Code weckt sie am Ende der Aufgabe. Nach einer Stunde (`max_background_wait_seconds`) weckt sie stattdessen der Hook, damit ein Server ohne Ende den Auftrag nicht liegen lässt.
 
 **Wächter:** siehe [docs/watcher.md](docs/watcher.md) (englisch). Er startet nie ungefragt.
 
 ## Was es nicht kann
 
-- **Berechtigungen umgehen.** Rückfragen, Verbote, deine Hooks und der Git-Schutz gelten weiter. In einer unbeaufsichtigten Sitzung wird abgelehnt, was deine Einstellungen nicht erlauben. Siehe [Berechtigungen](docs/configuration.md#permissions).
+- **Berechtigungen umgehen.** Für alles, was Claude selbst tut, gelten Rückfragen, Verbote, deine Hooks und der Git-Schutz weiter. In einer unbeaufsichtigten Sitzung wird abgelehnt, was deine Einstellungen nicht erlauben.
+- **Deine Berechtigungsregeln auf Prüfbefehle anwenden.** `ceo.py check`, `ceo.py review` und der Wächter führen die hinterlegten Prüfbefehle direkt aus, mit deinen Benutzerrechten und ohne Sandbox. Wer `check` oder `review` pauschal erlaubt, erlaubt diese Befehle und den Projektcode, den sie aufrufen. Siehe [Berechtigungen](docs/configuration.md#permissions).
 - **Geschmack prüfen.** Ob ein Text oder Entwurf gut ist, misst kein Befehl. Manuelle Gates stellen nur sicher, dass ein Prüfer hingesehen hat.
 - **Ein unklares Ziel heilen.** „Mach es besser“ führt zu Gates, die etwas anderes messen. Nutze `/ceo plan`.
 - **Richtigkeit garantieren.** Die Gates schreibt das Modell, das auch die Arbeit macht, und Prüfer irren sich.
-- **Jeden Fortschritt erkennen.** Änderungen außerhalb des Arbeitsordners sind nur über Gates sichtbar. Von Git ignorierte Dateien gehören nicht zum Fingerabdruck.
+- **Jeden Fortschritt erkennen.** Änderungen außerhalb des Arbeitsordners sind nur über Gates sichtbar. Von Git ignorierte Dateien und Ordner wie `node_modules` oder `.venv` gehören nicht zum Fingerabdruck. Ein Ordner, der sich nicht vollständig erfassen lässt (nicht lesbar oder ohne Git mehr als 300.000 Dateien), gilt nie als fertig.
 - **Einen entschlossenen Agenten aufhalten.** Es verhindert Abkürzungen und ist keine Sicherheitsgrenze. Siehe [SECURITY.md](SECURITY.md).
 - **Tokens sparen.** Es arbeitet weiter, wo Claude aufgehört hätte, und Prüfungen kosten zusätzlich. Die Grenzen sind einstellbar.
+- **Etwas über Gemini versprechen.** Der Aufruf folgt der offiziellen Dokumentation, ist aber nicht live getestet.
 - **Den Wächter unter Windows betreiben.** Skill und Hooks kommen dort ohne Sonderwege aus, sind aber ungetestet.
 
 ## Verhältnis zu Vorarbeiten
@@ -93,7 +95,7 @@ Ein Auftrag endet auf eine von vier Arten, und nur die erste heißt fertig:
 python3 -m unittest discover -s tests
 ```
 
-Die Tests nutzen einen Wegwerfordner als Home und Attrappen für `claude`, `codex` und `gemini`. Sie brauchen weder Netz noch Konto. Schneller mit drei Modulen gleichzeitig: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
+Die Tests nutzen einen Wegwerfordner als Home und Attrappen für `claude`, `codex` und `gemini`. Sie brauchen weder Netz noch Konto und sagen deshalb nichts über eine echte Sitzung aus. Dafür gibt es eine [Anleitung für den Abnahmelauf](docs/acceptance.md) (englisch). Schneller mit drei Modulen gleichzeitig: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
 
 ## Lizenz
 

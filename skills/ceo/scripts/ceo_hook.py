@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ceo_core as core  # noqa: E402
@@ -58,11 +59,13 @@ def next_step(st, ev):
             lines.append("- %s [%s] %s" % (g["id"], state, core.shorten(g["outcome"], 160)))
     if lines:
         return ("Unfinished gates:\n%s\nDo the work, then run: %s check%s" % ("\n".join(lines[:12]), CLI, tail))
+    if ev["work"]["problem"]:
+        return "The run cannot be finished like this, the state of the files is not fully known: " + ev["work"]["problem"]
     last = ev["review"]
     if last and last.get("verdict") == "reject":
         return "The review rejected the work:\n%s\nFix this, then run: %s review%s" % (
             "\n".join("- " + core.shorten(core.finding_text(f), 300) for f in last["findings"][:12]), CLI, tail)
-    if last:
+    if last and ev["unfinished"]:
         return "The reviewer did not confirm these manual gates: %s. Provide evidence, then review again: %s review%s" % (
             ", ".join(ev["unfinished"]), CLI, tail)
     return ("All checks passed, but there is no valid review of the current state. Run: %s review%s "
@@ -78,17 +81,23 @@ def on_stop(payload, run_id):
     with core.edit(run_id) as st:
         if st["status"] != "active":
             return None
-        st["owner"], st["limit"] = core.claude_owner() or st["owner"], None  # a normal stop means requests work
-        ev = core.evaluate(st, key, work)
-        outcome = core.settle(st, ev)
+        st["limit"] = None  # a normal stop means requests work
+        if not core.withdrawn(st):  # otherwise this may be the watcher's child, and the user owns the session now
+            st["owner"] = core.claude_owner() or st["owner"]
+        outcome, ev = core.settle(st, key, work)
         if outcome:
             return say(core.describe(st, ev))
         moved = core.is_progress(st, ev, st["progress"])
         progress = st["progress"]
         if moved:
             progress["blocks"] = 0
-        tasks = background(payload)
-        if tasks and st.get("waiting") and st["waiting"]["tasks"] == tasks:
+        # A task that has been running for too long is treated like a server: nobody waits for it any more.
+        first, limit = st.get("background") or {}, config["max_background_wait_seconds"]
+        st["background"] = {t: first.get(t, core.now()) for t in background(payload)}
+        tasks = [t for t, since in st["background"].items() if core.now() - since < limit]
+        overdue = [t for t in st["background"] if t not in tasks]
+        if tasks and st["waiting"] and st["waiting"]["tasks"] == tasks:
+            st["waiting"]["until"] = min(st["background"][t] for t in tasks) + limit
             return say("run %s is waiting for background work, not finished: %s" % (st["id"], "; ".join(tasks)))
         if progress["blocks"] >= block_limit(config) or progress["total"] >= config["max_blocks_total"]:
             core.stall(st, "%d stops held back without progress, %d in total"
@@ -104,13 +113,36 @@ def on_stop(payload, run_id):
                 "that never ends, do not wait for it: continue, and stop it when it is no longer needed.\n%s"
                 % ("; ".join(tasks), next_step(st, ev)))}
         st["waiting"] = None
-        return {"decision": "block", "reason": (
+        late = "Do not wait for this background work any longer, stop it or go on without it: %s\n" % "; ".join(overdue)
+        return {"decision": "block", "reason": (late if overdue else "") + (
             "ceo-mode: this task is not finished (stop %d of %d without progress).\nTask: %s\n%s\n"
             "Do not ask the user and do not report interim results. Decide yourself and record it with 'decide'. Only if "
             "access is missing, money is needed or the effect outside is irreversible: %s block <gate> --session %s "
             "--reason '...' --needs '...'. If the user has asked you to stop, tell them to type /ceo stop."
             % (progress["blocks"], block_limit(config), core.shorten(st["task"], 300), next_step(st, ev), CLI,
                st["session"]))}
+
+
+def wake(payload):
+    """Second Stop hook, running in the background (asyncRewake). If the session waits for something that never
+    ends, nothing else would wake it up. Returns the message for Claude, or None."""
+    run_id = core.run_for_session(payload.get("session_id"))
+    if not run_id or not background(payload):
+        return None
+    begun = core.now()
+    while True:
+        time.sleep(5)
+        st = core.load(run_id)
+        until = (st["waiting"] or {}).get("until")
+        if st["status"] != "active" or (not until and core.now() - begun > 150):  # the other hook has decided by then
+            return None
+        if until and core.now() >= until:
+            with core.edit(run_id) as st:
+                if not st["waiting"] or st["waiting"].get("until") != until:
+                    return None
+                tasks, st["waiting"] = st["waiting"]["tasks"], None
+            return ("ceo-mode: the waiting time for background work is over (%s). Look at it now: stop it, or go on "
+                    "without it. The run is not finished." % "; ".join(tasks))
 
 
 def on_question(payload, run_id):
@@ -125,15 +157,17 @@ def on_question(payload, run_id):
 
 
 def on_session_start(payload, run_id):
-    st = core.load(run_id)
-    if st["status"] not in ("planning", "active"):
+    if core.load(run_id)["status"] not in core.LIVE:
         return None
     owner, warning = core.claude_owner(), ""
-    runner = st.get("runner")
-    if core.alive(runner) and not (owner and core.descends_from(owner["pid"], runner["pid"])):
-        warning = (" WARNING: %s (pid %s) is working on this run right now, started by the watcher. Do not work on it in "
-                   "parallel." % (runner.get("kind"), runner["pid"]))
-    with core.edit(run_id) as st:
+    # The watcher needs the same claim to start a process, so either it sees this session or we see its child.
+    with core.claim(run_id) as st:
+        runner = st["runner"]
+        if core.alive(runner) and not core.descends_from(owner["pid"] if owner else os.getpid(), runner["pid"]):
+            runner["yield"] = True  # the watcher then ends its child; the user is never locked out
+            warning = (" The watcher had %s (pid %s) working on this run and now steps back. Look at `git status` before you "
+                       "edit: files may be half finished. If that process is still there after some seconds, the user "
+                       "can end it." % (runner.get("kind"), runner["pid"]))
         st["owner"] = owner or st["owner"]
     text = ("ceo-mode: this session has an unfinished CEO run (%s, %s). Task: %s\nSee where it stands: %s status "
             "--session %s%s" % (st["id"], st["status"], core.shorten(st["task"], 1000), CLI, st["session"], warning))
@@ -203,7 +237,6 @@ def on_command(payload):
         if not created:
             with core.edit(st["id"]) as st:
                 st["amendments"].append({"at": core.stamp(), "text": words})
-                st["no_handoff"] = st["no_handoff"] or no_handoff
             return context("CEO run %s was already active. The new text was added to its task; it does not replace it. "
                            "Add or adjust gates accordingly." % st["id"])
     except core.CeoError as exc:
@@ -232,6 +265,11 @@ def handle(payload):
 def main():
     try:
         payload = json.load(sys.stdin)
+        if sys.argv[1:] == ["wake"]:
+            message = wake(payload)
+            if message:
+                print(message, file=sys.stderr)
+            return 2 if message else 0
         result = handle(payload) if isinstance(payload, dict) else None
     except Exception as exc:  # fail open, visibly
         result = say("internal problem, Claude is not held back (%s: %s)" % (type(exc).__name__, exc))

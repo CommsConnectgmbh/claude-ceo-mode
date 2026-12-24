@@ -7,7 +7,7 @@
 Long tasks in Claude Code often end early: with a question, an interim report, "tests are still running", a crash or a usage limit. `/ceo` changes who decides that the work is over. Claude no longer does. Commands and a second model do.
 
 - **Gates:** every promised outcome gets a command. It counts only if this tool ran it and it exited 0.
-- **Independent review:** another model checks task, gates, diff and decisions. Any later change voids its verdict.
+- **Independent review:** another model checks task, gates, diff and decisions. Any later change voids its verdict, and all checks must have passed on exactly the files it saw.
 - **Stop hook:** holds the session open while something is missing, and lets go visibly when nothing moves anymore.
 - **Watcher (optional):** continues runs after a crash, waits for usage limits to reset, or hands over to Codex or Gemini.
 
@@ -49,7 +49,7 @@ Typing `/ceo <more>` during a run adds to its task. Esc interrupts Claude as usu
 A run ends in one of four ways, and only the first is called finished:
 
 - **done:** all gates passed, valid approving review
-- **blocked:** everything else passed, the rest needs you (access, money, an irreversible effect). The report says what exactly
+- **blocked:** everything else passed, the rest needs you (access, money, an irreversible effect). The report says what exactly. If a review considers the block solvable, the work goes on
 - **stalled:** no progress over several attempts
 - **stopped:** by you
 
@@ -58,22 +58,24 @@ A run ends in one of four ways, and only the first is called finished:
 1. Typing `/ceo` stores your exact words in `~/.claude/ceo`, outside of the project, bound to this session.
 2. Claude defines gates, for example `--outcome "import handles empty files" --check "pytest tests/test_import.py -k empty"`.
 3. When Claude wants to stop, the hook looks at the gates. If something is missing, Claude gets the list and continues.
-4. `ceo.py review` runs all checks again and asks the reviewer. The verdict is bound to a hash of task, gates, decisions and git state.
+4. `ceo.py review` runs all checks again, twice if one of them writes files, and asks the reviewer. Checks that change files on every run have no common state and are named. The verdict is bound to a hash of task, gates, decisions and git state.
 5. Removed or changed gates, manual gates and every decision are shown to the reviewer.
 
-**Background work:** if Claude stops while a background task is running, the hook asks once whether it is worth waiting for. If Claude ends its turn again, the session may wait, because Claude Code wakes it up when the task ends.
+**Background work:** if Claude stops while a background task is running, the hook asks once whether it is worth waiting for. If Claude ends its turn again, the session may wait, because Claude Code wakes it up when the task ends. After one hour (`max_background_wait_seconds`) the hook wakes it up instead, so a server that never ends does not leave the run lying around.
 
 **Watcher:** see [docs/watcher.md](docs/watcher.md). It is never started without you.
 
 ## What it cannot do
 
-- **Get around permissions.** Prompts, deny rules, your hooks and git protection stay in force. In an unattended session, whatever your settings do not allow is denied. See [permissions](docs/configuration.md#permissions).
+- **Get around permissions.** What Claude does itself stays under your prompts, deny rules, hooks and git protection. In an unattended session, whatever your settings do not allow is denied.
+- **Apply your permission rules to checks.** `ceo.py check`, `ceo.py review` and the watcher run the stored check commands directly, with your user rights and without a sandbox. If you allow `check` or `review` in general, you allow these commands and the project code they call. See [permissions](docs/configuration.md#permissions).
 - **Judge taste.** Whether a text or design is good is not a command. Manual gates only make sure that a reviewer looked.
 - **Repair an unclear goal.** "Make it better" leads to gates that measure something else. Use `/ceo plan`.
 - **Guarantee correctness.** Gates are written by the model that does the work, and reviewers make mistakes.
-- **See everything as progress.** Changes outside of the working directory are only visible through gates. Files ignored by git are not part of the fingerprint.
+- **See everything as progress.** Changes outside of the working directory are only visible through gates. Files ignored by git and folders like `node_modules` or `.venv` are not part of the fingerprint. A folder that cannot be captured completely (unreadable, or more than 300,000 files without git) never counts as done.
 - **Stop a determined agent.** It prevents shortcuts and is not a security boundary. See [SECURITY.md](SECURITY.md).
 - **Save tokens.** It continues where Claude would have stopped, and reviews cost extra. Limits are configurable.
+- **Promise anything about Gemini.** Its command line follows the official documentation but has not been tested live.
 - **Run the watcher on Windows.** Skill and hooks avoid platform-specific code there, but are untested.
 
 ## Compared with earlier work
@@ -93,7 +95,7 @@ A run ends in one of four ways, and only the first is called finished:
 python3 -m unittest discover -s tests
 ```
 
-The tests use a throwaway home directory and stand-ins for `claude`, `codex` and `gemini`. They need no network and no account. Faster, three modules at a time: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
+The tests use a throwaway home directory and stand-ins for `claude`, `codex` and `gemini`. They need no network and no account, and therefore say nothing about a real session. For that there is a [guide for an acceptance run](docs/acceptance.md). Faster, three modules at a time: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
 
 ## License
 

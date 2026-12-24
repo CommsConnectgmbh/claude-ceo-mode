@@ -35,6 +35,7 @@ Before you change anything, turn the task into gates: every promised outcome get
 
 - The check must fail without the work. Run `ceo check` once at the beginning and see it fail.
 - Keep the command plain, one `gate add` per call. Put longer checks into a test file or script of the project: permission rules often refuse commands with `$(...)` or nested quotes.
+- A check must not change files on every run (timestamps, growing logs). Let it write to a path that git ignores or outside of the project. Otherwise no review is possible.
 - Cover the whole task, including the parts that are inconvenient.
 - No command possible (appearance, wording): `ceo gate add --outcome "..." --manual --reason "<why>"`. The reviewer has to confirm it.
 - `ceo gate change` and `ceo gate remove` need `--reason` and stay visible to the reviewer.
@@ -44,7 +45,7 @@ Before you change anything, turn the task into gates: every promised outcome get
 - Take the sensible option yourself and record what matters: `ceo decide "<what>" --why "<why>"`.
 - After each part: `ceo check` (or `ceo check g2`). Only checks run by this tool count.
 - Stay within the task. Report extra ideas at the end. Permissions, hooks and rules of the user stay in force; never work around them.
-- Real limits only (missing access, money, irreversible effect on the outside world): `ceo block g3 --reason "..." --needs "<exactly what the user must do>"`. Then continue with the other gates. A hard task is not a limit.
+- Real limits only (missing access, money, irreversible effect on the outside world): `ceo block g3 --reason "..." --needs "<exactly what the user must do>"`. Then continue with the other gates. A hard task is not a limit. If the review rejects a block, run `ceo unblock g3` and solve it, or record with `ceo decide` why it is real and review again.
 
 ## 5. Finish
 

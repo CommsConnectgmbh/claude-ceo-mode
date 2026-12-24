@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 from helpers import Case, agents, core
 
@@ -143,6 +144,104 @@ class Review(Case):
         out = self.ceo("status")
         self.assertIn("DONE", out)
         self.assertNotIn("VOID", out)
+
+
+class Policy(Case):
+    """Claude only has to hold at the moment another provider would be started."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_id = self.start()
+        self.gate()
+        self.write("done.txt")
+
+    def test_claude_only_set_during_a_review_stops_the_next_provider(self):
+        os.environ.update(FAKE_CODEX="confidential-fail", FAKE_SESSION=self.session)
+        self.assertIn("APPROVE by claude", self.ceo("review"))
+        self.assertEqual((len(self.calls("codex")), self.calls("gemini")), (1, []))
+
+    def test_policy_is_checked_again_at_the_start_of_the_process(self):
+        prompt = agents.review_prompt
+
+        def late(*args):
+            self.ceo("no-handoff")
+            return prompt(*args)
+        with mock.patch.object(agents, "review_prompt", late):
+            self.assertIn("APPROVE by claude", self.ceo("review"))
+        self.assertEqual(self.calls("codex") + self.calls("gemini"), [])
+
+    def test_second_start_can_only_tighten_the_policy(self):
+        self.ceo("start", "--cwd", self.project, "--no-handoff", "again")
+        self.assertTrue(self.state()["no_handoff"])
+        self.ceo("start", "--cwd", self.project, "again")
+        self.assertTrue(self.state()["no_handoff"])
+
+
+class Verdicts(Case):
+    def setUp(self):
+        super().setUp()
+        self.run_id = self.start()
+
+    def test_new_check_output_needs_a_new_review(self):
+        os.environ["OUTSIDE"] = os.path.join(self.tmp, "outside")
+        with open(os.environ["OUTSIDE"], "w") as fh:
+            fh.write("3 passed in 0.12s")
+        self.gate(check='cat "$OUTSIDE"')
+        self.ceo("review")
+        with open(os.environ["OUTSIDE"], "w") as fh:
+            fh.write("3 passed in 4.56s")
+        self.ceo("review")
+        self.assertEqual(len(self.calls("codex")), 1)  # only the duration differs
+        with open(os.environ["OUTSIDE"], "w") as fh:
+            fh.write("1 passed, 2 skipped in 0.12s")
+        self.ceo("check")
+        self.assertIn("VOID", self.ceo("status"))
+        self.ceo("review")
+        self.assertIn("2 skipped", self.prompt("codex", 2))
+
+    def test_approval_without_the_manual_confirmation_is_asked_again(self):
+        self.ceo("gate", "add", "--outcome", "looks right", "--manual", "--reason", "visual")
+        os.environ["FAKE_CODEX"] = "approve,confirm"
+        self.ceo("review")
+        self.ceo("review")
+        self.assertIn("DONE", self.ceo("finish"))
+
+    def test_an_answer_without_the_agreed_structure_is_no_verdict(self):
+        self.gate(check="test -d .")
+        os.environ["FAKE_CODEX"] = "no-schema"
+        out = self.ceo("review")
+        self.assertIn("codex: answer does not have the agreed structure", out)
+        self.assertIn("APPROVE by gemini", out)
+
+    def test_structure(self):
+        good = {"verdict": "reject", "manual_confirmed": [], "findings": [{"severity": "low", "detail": "d"}]}
+        self.assertIsNone(agents.malformed(good))
+        for change in ({"verdict": "maybe"}, {"manual_confirmed": None}, {"manual_confirmed": [1]}, {"findings": None},
+                       {"findings": ["text"]}, {"findings": [{"severity": "low"}]}, {"findings": []},
+                       {"findings": [{"severity": "huge", "detail": "d"}]},
+                       {"findings": [{"severity": "low", "detail": "d", "file": 3}]}):
+            self.assertTrue(agents.malformed(dict(good, **change)), change)
+
+    def test_report_says_when_the_reviewer_was_not_independent(self):
+        self.gate(check="test -d .")
+        self.assertNotIn("NOT INDEPENDENT", self.ceo("review") + self.ceo("status"))
+        self.ceo("decide", "x", "--why", "y")
+        os.environ.update(FAKE_CODEX="fail", FAKE_GEMINI="fail")
+        self.assertIn("NOT INDEPENDENT", self.ceo("review"))
+        self.assertIn("NOT INDEPENDENT", self.ceo("finish"))
+
+    def test_gemini_gets_a_policy_without_a_way_out_of_read_only(self):
+        # In headless runs Gemini leaves plan mode by itself and then allows everything.
+        self.gate(check="test -d .")
+        os.environ["FAKE_CODEX"] = "fail"
+        self.ceo("review")
+        argv = self.calls("gemini")[0]["argv"]
+        self.assertNotIn("plan", argv)
+        with open(argv[argv.index("--policy") + 1]) as fh:
+            policy = fh.read()
+        self.assertRegex(policy, r'toolName = "\*"\ndecision = "deny"')
+        for tool in ("write_file", "replace", "run_shell_command", "exit_plan_mode"):
+            self.assertNotIn(tool, policy)
 
 
 class Parsing(unittest.TestCase):

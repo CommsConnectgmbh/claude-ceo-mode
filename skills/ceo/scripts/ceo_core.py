@@ -18,8 +18,11 @@ LIVE = ("planning", "active")
 ENDED = ("done", "blocked", "stalled", "stopped")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
              ".ruff_cache", ".tox"}
-WALK_MAX_FILES = 20000
+WALK_MAX_FILES = 20000               # read completely up to here; beyond, metadata stands in for the content
 WALK_MAX_BYTES = 256 * 1024 * 1024
+WALK_LIMIT = 300000                  # beyond this the work state counts as not captured
+WAY_OUT = ("Start the run in the folder the task is about, or keep the project in git with generated files in "
+           ".gitignore.")
 
 # Variables that tie a process to one running Claude session. Children must not inherit them.
 # Configuration such as CLAUDE_CONFIG_DIR or CLAUDE_CODE_USE_BEDROCK is kept.
@@ -34,6 +37,7 @@ SESSION_ENV = {
 DEFAULTS = {
     "max_blocks_without_progress": 5,
     "max_blocks_total": 50,
+    "max_background_wait_seconds": 3600,
     "check_timeout_seconds": 600,
     "no_handoff": False,
     "review": {
@@ -63,8 +67,8 @@ DEFAULTS = {
                          "-o", "{output}", "-"],
         "codex_work": ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check",
                        "-o", "{output}", "-"],
-        "gemini_review": ["gemini", "--approval-mode", "plan"],
-        "gemini_work": ["gemini", "--approval-mode", "auto_edit"],
+        "gemini_review": ["gemini", "--approval-mode", "default", "--policy", "{policy}", "--output-format", "text"],
+        "gemini_work": ["gemini", "--approval-mode", "auto_edit", "--policy", "{policy}", "--output-format", "text"],
     },
 }
 
@@ -239,13 +243,37 @@ def load(run_id):
         raise CorruptState("no state for run %s" % run_id)
     except (OSError, ValueError) as exc:
         raise CorruptState("state of run %s is unreadable: %s" % (run_id, exc))
-    shape = {"task": str, "cwd": str, "session": str, "status": str, "gates": list, "decisions": list,
-             "events": list, "amendments": list, "progress": dict, "watch": dict}
-    if not isinstance(st, dict) or st.get("schema") != SCHEMA or st.get("id") != run_id or any(
-            not isinstance(st.get(k), t) for k, t in shape.items()) or not all(
-            isinstance(g, dict) and isinstance(g.get("id"), str) for g in st["gates"]):
-        raise CorruptState("state of run %s has an unexpected shape" % run_id)
+    problem = misshapen(st, run_id)
+    if problem:
+        raise CorruptState("state of run %s has an unexpected shape: %s" % (run_id, problem))
     return st
+
+
+NUMBER, OPTIONAL = (int, float), (dict, type(None))
+SHAPE = {"task": str, "cwd": str, "session": str, "status": str, "updated_at": NUMBER, "gates": list, "decisions": list,
+         "events": list, "amendments": list, "reviews": list, "authors": list, "progress": dict, "watch": dict,
+         "owner": OPTIONAL, "runner": OPTIONAL, "limit": OPTIONAL, "waiting": OPTIONAL}
+INNER = {"progress": {"blocks": NUMBER, "total": NUMBER, "seen": list}, "limit": {"until": NUMBER},
+         "watch": {"no_progress": NUMBER, "total": NUMBER, "retry_at": NUMBER, "limit_hits": NUMBER},
+         "waiting": {"since": str, "tasks": list}, "gates": {"id": str, "kind": str, "outcome": str},
+         "decisions": {"what": str, "why": str}, "amendments": {"text": str}, "events": {"event": str},
+         "reviews": {"findings": list}}
+
+
+def misshapen(st, run_id):
+    """The first field that would make later code fail, or None."""
+    if not isinstance(st, dict) or st.get("schema") != SCHEMA or st.get("id") != run_id:
+        return "schema or id"
+    for name, kind in SHAPE.items():
+        if not isinstance(st.get(name), kind):
+            return name
+    for name, fields in INNER.items():
+        for entry in st[name] if isinstance(st[name], list) else [st[name]]:
+            if entry is None and name in ("limit", "waiting"):
+                continue
+            if not isinstance(entry, dict) or not all(isinstance(entry.get(f), t) for f, t in fields.items()):
+                return name
+    return None
 
 
 def save(st):
@@ -264,6 +292,39 @@ def edit(run_id, timeout=10.0):
         st = load(run_id)
         yield st
         save(st)
+
+
+def session_lock(session):
+    """The one claim per session: whoever starts, stops, resumes or takes over a run holds it.
+    Always taken before a run's own lock."""
+    return lock(pointer_path(session) + ".lock")
+
+
+@contextlib.contextmanager
+def claim(run_id):
+    """edit(), while also holding the claim of the run's session."""
+    with session_lock(load(run_id)["session"]), edit(run_id) as st:
+        yield st
+
+
+def reactivate(st):
+    """Make an ended run the active one of its session. Needs claim(); refuses while another run is live."""
+    current = run_for_session(st["session"])
+    if current != st["id"]:
+        with contextlib.suppress(CorruptState):
+            if current and load(current)["status"] in LIVE:
+                raise CeoError("the session already works on run %s; stop that one first" % current)
+        write_atomic(pointer_path(st["session"]), st["id"])
+    st["status"], st["ended_at"] = "active", None
+
+
+def withdrawn(st):
+    """Why a child started by the watcher has to end early, or None. The user always goes first."""
+    if st["status"] == "stopped":
+        return "the user stopped the run"
+    if (st["runner"] or {}).get("yield"):
+        return "the user continues the session"
+    return None
 
 
 def list_runs():
@@ -289,15 +350,14 @@ def create_run(task, session, cwd, plan=False, no_handoff=False, owner=None):
     if not os.path.isdir(cwd):
         raise CeoError("working directory does not exist: " + cwd)
     ensure_home()
-    with lock(pointer_path(session) + ".lock"):
+    with session_lock(session):
         existing = run_for_session(session)
         if existing:
-            try:
-                st = load(existing)
-                if st["status"] in LIVE:
+            with contextlib.suppress(CeoError):  # a broken old run must not prevent a new one
+                if load(existing)["status"] in LIVE:
+                    with edit(existing) as st:
+                        st["no_handoff"] = bool(st.get("no_handoff") or no_handoff)
                     return st, False
-            except CeoError:
-                pass  # a broken old run must not prevent a new one
         run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now())) + "-" + secrets.token_hex(3)
         private_dir(run_dir(run_id))
         st = {
@@ -351,6 +411,17 @@ def gate_def(gate):
     return {k: gate.get(k) for k in ("id", "kind", "outcome", "check", "cwd", "timeout", "reason")}
 
 
+def block(st, gate_id, reason, needs, key, by="claude"):
+    """The only way to block a gate, for Claude and for a provider that took over."""
+    gate, reason, needs = find_gate(st, gate_id), str(reason or "").strip(), str(needs or "").strip()
+    if not reason or not needs:
+        raise CeoError("a block needs a reason and what exactly the user has to provide")
+    if gate_state(st, gate, key) == "passed":
+        raise CeoError("%s already passed; there is nothing to block" % gate_id)
+    gate["blocked"] = {"at": stamp(), "by": by, "reason": reason, "needs": needs}
+    event(st, "gate blocked", gate=gate_id, by=by, why=reason)
+
+
 def find_gate(st, gate_id):
     for gate in st["gates"]:
         if gate["id"] == gate_id:
@@ -374,12 +445,22 @@ def gate_state(st, gate, key, review=None):
     return "passed" if evidence.get("exit") == 0 else "failed"
 
 
+# Durations and clock times differ in every run of a check and say nothing about its result.
+VOLATILE = re.compile(r"\d+(?:[.:]\d+)+ ?(?:ms|s\b|sec)?|\b\d+ ?(?:ms|s|secs?|seconds?)\b")
+
+
+def output_digest(gate):
+    evidence = gate.get("evidence")
+    return digest(VOLATILE.sub("#", str(evidence.get("tail")))) if isinstance(evidence, dict) else None
+
+
 def review_target(st, key, work):
     """Everything a review vouches for. Any change here voids an earlier verdict."""
     return digest({
         "task": [st["task"], st["amendments"]], "work": work, "decisions": st["decisions"],
         "gates": [[gate_def(g), g.get("removed"), g.get("blocked"), g.get("history"),
-                   None if g.get("kind") == "manual" else gate_state(st, g, key)] for g in st["gates"]],
+                   None if g.get("kind") == "manual" else [gate_state(st, g, key), output_digest(g)]]
+                  for g in st["gates"]],
     })
 
 
@@ -395,25 +476,36 @@ def evaluate(st, key, work=None):
     states = [(g["id"], gate_state(st, g, key, approved)) for g in live]
     names = [s for _, s in states]
     unfinished = [g for g, s in states if s not in ("passed", "blocked")]
+    # Passed, but not proven on the files as they are now. Only a review runs all checks on one state.
+    stale = [g["id"] for g, (_, s) in zip(live, states) if s == "passed" and g.get("kind") != "manual" and (
+        g["evidence"].get("changed") or g["evidence"].get("work") != work["hash"])]
+    rejected = bool(last) and signed(last, st["id"], key) and last.get("verdict") == "reject"
     return {
         "states": states, "work": work, "target": target, "approved": bool(approved), "review": current,
-        "last_review": last, "unfinished": unfinished,
-        "complete": bool(states) and all(s == "passed" for s in names) and bool(approved),
-        "blocked_only": "blocked" in names and not unfinished,
+        "last_review": last, "unfinished": unfinished, "stale": stale,
+        "complete": bool(states) and all(s == "passed" for s in names) and bool(approved) and not stale
+        and not work["problem"],
+        # After a rejection only a new review can agree that nothing but blocked gates is left.
+        "blocked_only": "blocked" in names and not unfinished and not rejected,
     }
 
 
-def settle(st, ev):
-    """End a run if its evidence allows it. Returns the new status or None."""
+def settle(st, key, work):
+    """End a run if its evidence allows it. Returns (new status or None, the facts)."""
+    def judge(state):
+        ev = evaluate(st, key, state)
+        return "done" if ev["complete"] else "blocked" if ev["blocked_only"] else None, ev
+    outcome, ev = judge(work)
     if st["status"] not in ("active", "stalled"):
-        return None
-    outcome = "done" if ev["complete"] else "blocked" if ev["blocked_only"] else None
+        return None, ev
+    if outcome:  # the files may have changed since the caller looked at them
+        outcome, ev = judge(work_state(st))
     if outcome:
         st["status"], st["ended_at"] = outcome, now()
         st["waiting"] = None
         event(st, outcome)
         st["report"] = describe(st, ev)  # later changes to the files must not rewrite how the run ended
-    return outcome
+    return outcome, ev
 
 
 def is_progress(st, ev, book):
@@ -470,52 +562,89 @@ def git_dirty(cwd):
 
 
 def untracked(root):
-    names = git(root, "ls-files", "-z", "-o", "--exclude-standard").stdout.split(b"\0")
-    names = [os.fsdecode(n) for n in names if n]
+    res = git(root, "ls-files", "-z", "-o", "--exclude-standard")
+    if res.returncode or b"could not open directory" in res.stderr:
+        raise CeoError("git cannot read all of %s (%s). Make it readable or add it to .gitignore."
+                       % (root, shorten(res.stderr.decode("utf-8", "replace"), 300)))
+    names = [os.fsdecode(n) for n in res.stdout.split(b"\0") if n]
     return sorted(n for n in names if not SKIP_DIRS.intersection(n.rstrip("/").split("/")))
 
 
-def _hash_file(h, path, label, budget):
-    h.update(b"\0F" + os.fsencode(label) + b"\0")
-    try:
-        info = os.lstat(path)
+class _Fingerprint:
+    """Content of files, without their times. Beyond the budget, size and change times stand in for the
+    content: that can report a change that is none, but does not miss one."""
+
+    def __init__(self):
+        self.hash, self.files, self.bytes = hashlib.sha256(), 0, 0
+
+    def add(self, *parts):
+        for part in parts:
+            self.hash.update(b"\0%d:" % len(part) + part)
+
+    def file(self, path, label):
+        self.files += 1
+        if self.files > WALK_LIMIT:
+            raise CeoError("more than %d files. %s" % (WALK_LIMIT, WAY_OUT))
+        self.add(b"F", os.fsencode(label))
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return self.add(b"gone")
         if stat.S_ISLNK(info.st_mode):
-            h.update(b"L" + os.fsencode(os.readlink(path)))
-        elif stat.S_ISREG(info.st_mode):
-            h.update(b"X" if info.st_mode & 0o100 else b"-")
-            budget[0] -= info.st_size
-            if budget[0] < 0:
-                h.update(("size:%d:%d" % (info.st_size, info.st_mtime_ns)).encode())
-                return
-            with open(path, "rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    h.update(chunk)
-    except OSError:
-        h.update(b"unreadable")
+            return self.add(b"L", os.fsencode(os.readlink(path)))
+        if not stat.S_ISREG(info.st_mode):
+            return self.add(b"special")
+        self.add(b"X" if info.st_mode & 0o100 else b"-")
+        self.bytes += info.st_size
+        if self.files <= WALK_MAX_FILES and self.bytes <= WALK_MAX_BYTES:
+            with contextlib.suppress(OSError):
+                content = hashlib.sha256()
+                with open(path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        content.update(chunk)
+                return self.add(content.digest())
+        self.add(b"meta", repr((info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode())
 
-
-def _hash_git(h, root, budget, depth=0):
-    head = git_head(root)
-    h.update(("G%s" % head).encode())
-    if head:
-        diff = git(root, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--no-color")
-        status = git(root, "status", "--porcelain=v2", "-z", "--untracked-files=no")
-        if diff.returncode or status.returncode:
-            raise CeoError("git cannot describe the work tree: " + root)
-        h.update(diff.stdout + b"\0" + status.stdout)
-    else:
-        for name in sorted(os.fsdecode(n) for n in git(root, "ls-files", "-z").stdout.split(b"\0") if n):
-            _hash_file(h, os.path.join(root, name), name, budget)
-    for name in untracked(root):
-        path = os.path.join(root, name)
-        if inside(path, home()):
-            continue
-        if name.endswith("/"):  # a nested repository
-            h.update(b"\0R" + os.fsencode(name))
-            if depth < 3:
-                _hash_git(h, path, budget, depth + 1)
+    def repository(self, root, depth=0):
+        if depth > 5:
+            raise CeoError("repositories are nested too deeply: %s. %s" % (root, WAY_OUT))
+        head = git_head(root)
+        self.add(b"G", str(head).encode())
+        index = git(root, "ls-files", "-s", "-z")
+        if index.returncode:
+            raise CeoError("git cannot read the index of " + root)
+        tracked = [entry.partition(b"\t")[::2] for entry in index.stdout.split(b"\0") if entry]
+        if head:
+            for args in (["status", "--porcelain=v2", "-z", "--untracked-files=no"],
+                         ["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--no-color"]):
+                res = git(root, *args)
+                if res.returncode:
+                    raise CeoError("git cannot describe the work tree: " + root)
+                self.add(res.stdout)
+                if not res.stdout:
+                    break  # nothing changed, so there is no difference to show either
         else:
-            _hash_file(h, path, name, budget)
+            for _, name in sorted(tracked, key=lambda entry: entry[1]):
+                self.file(os.path.join(root, os.fsdecode(name)), os.fsdecode(name))
+        nested = [os.fsdecode(name) + "/" for info, name in tracked if info.startswith(b"160000 ")]  # submodules
+        for name in sorted(nested) + untracked(root):
+            path = os.path.join(root, name)
+            if inside(path, home()):
+                continue
+            if not name.endswith("/"):
+                self.file(path, name)
+            elif os.path.exists(os.path.join(path, ".git")):
+                self.add(b"R", os.fsencode(name))
+                self.repository(path, depth + 1)
+
+    def tree(self, root):
+        def refuse(exc):
+            raise CeoError("directory cannot be read: %s. %s" % (exc.filename, WAY_OUT))
+        for base, dirs, files in os.walk(root, onerror=refuse):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not inside(os.path.join(base, d), home()))
+            for name in sorted(files) + [d for d in dirs if os.path.islink(os.path.join(base, d))]:
+                path = os.path.join(base, name)
+                self.file(path, os.path.relpath(path, root))
 
 
 def inside(path, parent):
@@ -523,40 +652,21 @@ def inside(path, parent):
     return path == parent or path.startswith(parent + os.sep)
 
 
-def _hash_tree(h, root, budget):
-    count = 0
-    for base, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not inside(os.path.join(base, d), home()))
-        for name in sorted(files):
-            count += 1
-            if count > WALK_MAX_FILES:
-                return True
-            path = os.path.join(base, name)
-            _hash_file(h, path, os.path.relpath(path, root), budget)
-    return False
-
-
 def work_state(st):
-    """Content hash of every work directory of the run. File times alone never change it
-    (exception: files beyond the size budget, which are compared by size and time)."""
-    roots, partial = [], False
-    for cwd in [st["cwd"]] + [g["cwd"] for g in st["gates"] if g.get("cwd") and not g.get("removed")]:
-        root = git_root(cwd)
-        entry = (root or os.path.realpath(cwd), bool(root))
-        if entry not in roots:
-            roots.append(entry)
-    h = hashlib.sha256()
-    budget = [WALK_MAX_BYTES]
+    """Fingerprint of every work directory of the run: {"hash", "problem"}. With a problem (tree too large,
+    unreadable, git fails) the state is not fully known and must never pass as done."""
+    roots, mark = [], _Fingerprint()
     try:
-        for root, is_git in roots:
-            h.update(b"\0ROOT" + os.fsencode(root))
-            if is_git:
-                _hash_git(h, root, budget)
-            else:
-                partial = _hash_tree(h, root, budget) or partial
+        for cwd in [st["cwd"]] + [g["cwd"] for g in st["gates"] if g.get("cwd") and not g.get("removed")]:
+            root = git_root(cwd)
+            entry = (root or os.path.realpath(cwd), bool(root))
+            if entry not in roots:
+                roots.append(entry)
+                mark.add(b"ROOT", os.fsencode(entry[0]))
+                (mark.repository if root else mark.tree)(entry[0])
     except (OSError, subprocess.SubprocessError, CeoError) as exc:
-        return {"hash": "unavailable", "partial": True, "error": str(exc)}
-    return {"hash": h.hexdigest(), "partial": partial or budget[0] < 0, "error": None}
+        return {"hash": "unavailable", "problem": str(exc)}
+    return {"hash": mark.hash.hexdigest(), "problem": None}
 
 
 # --- processes -------------------------------------------------------------
@@ -677,41 +787,46 @@ def kill_group(proc):
 
 def run_check(run_id, gate_id, key, config):
     """Run a gate's check command ourselves and record signed evidence. Returns the evidence."""
-    st = load(run_id)
-    gate = find_gate(st, gate_id)
-    if gate.get("kind") == "manual":
-        raise CeoError("gate %s is manual; only a review can confirm it" % gate_id)
     folder = private_dir(os.path.join(run_dir(run_id), "checks"))
-    log = os.path.join(folder, gate_id + ".log")
-    timeout = gate.get("timeout") or config["check_timeout_seconds"]
-    cwd = gate.get("cwd") or st["cwd"]
-    begun, note = now(), None
-    with open_private(log) as out:
-        try:
-            proc = subprocess.Popen(gate["check"], shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, env=clean_env(), start_new_session=os.name != "nt")
+    timeout = find_gate(load(run_id), gate_id).get("timeout") or config["check_timeout_seconds"]
+    # One at a time: otherwise a check would be blamed for files that another one changed.
+    with lock(os.path.join(folder, "lock"), timeout + 60):
+        st = load(run_id)
+        gate = find_gate(st, gate_id)
+        if gate.get("kind") == "manual":
+            raise CeoError("gate %s is manual; only a review can confirm it" % gate_id)
+        before, begun, note = work_state(st), now(), None
+        fd, log = tempfile.mkstemp(prefix=".tmp-", dir=folder)  # a file of its own for every run
+        with os.fdopen(fd, "wb") as out:
             try:
-                code = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                kill_group(proc)
-                code, note = 124, "timed out after %s s" % timeout
-            except BaseException:
-                kill_group(proc)
-                raise
-        except OSError as exc:
-            code, note = 127, "could not start: %s" % exc
-    evidence = {"gate_def": digest(gate_def(gate)), "exit": code, "note": note, "at": stamp(),
-                "seconds": round(now() - begun, 1), "tail": read_tail(log)}
-    evidence["sig"] = sign(evidence, run_id, key)
-    with edit(run_id) as st:
-        current = find_gate(st, gate_id)
-        if digest(gate_def(current)) != evidence["gate_def"]:
-            raise CeoError("gate %s changed while its check was running; run it again" % gate_id)
-        current["evidence"] = evidence
-        if code == 0 and current.get("blocked"):
-            current.setdefault("history", []).append({"at": stamp(), "unblocked": current.pop("blocked"),
-                                                      "why": "check passed"})
-        event(st, "check", gate=gate_id, exit=code)
+                proc = subprocess.Popen(gate["check"], shell=True, cwd=gate.get("cwd") or st["cwd"],
+                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                        env=clean_env(), start_new_session=os.name != "nt")
+                try:
+                    code = proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    kill_group(proc)
+                    code, note = 124, "timed out after %s s" % timeout
+                except BaseException:
+                    kill_group(proc)
+                    raise
+            except OSError as exc:
+                code, note = 127, "could not start: %s" % exc
+        after = work_state(st)
+        evidence = {"gate_def": digest(gate_def(gate)), "exit": code, "note": note, "at": stamp(),
+                    "seconds": round(now() - begun, 1), "tail": read_tail(log), "work": after["hash"],
+                    "changed": before["hash"] != after["hash"]}
+        evidence["sig"] = sign(evidence, run_id, key)
+        os.replace(log, os.path.join(folder, gate_id + ".log"))
+        with edit(run_id) as st:
+            current = find_gate(st, gate_id)
+            if digest(gate_def(current)) != evidence["gate_def"]:
+                raise CeoError("gate %s changed while its check was running; run it again" % gate_id)
+            current["evidence"] = evidence
+            if code == 0 and current.get("blocked"):
+                current.setdefault("history", []).append({"at": stamp(), "unblocked": current.pop("blocked"),
+                                                          "why": "check passed"})
+            event(st, "check", gate=gate_id, exit=code)
     return evidence
 
 
@@ -749,15 +864,15 @@ def describe(st, ev):
         lines.append("Review: none")
     else:
         note = "" if ev["review"] else " (VOID: something changed since, or the record is not genuine)"
+        if last.get("independent") is False:
+            note += " (NOT INDEPENDENT: %s also worked on this run; no other reviewer answered)" % last.get("provider")
         lines.append("Review: %s by %s%s" % (last.get("verdict"), last.get("provider"), note))
         lines += ["  - " + shorten(finding_text(f), 400) for f in last.get("findings", [])]
     if st["decisions"]:
         lines.append("Decisions:")
         lines += ["  - %s (%s)" % (shorten(d["what"], 200), shorten(d["why"], 200)) for d in st["decisions"]]
-    if ev["work"]["error"]:
-        lines.append("Warning: work state could not be read: " + shorten(ev["work"]["error"], 200))
-    elif ev["work"]["partial"]:
-        lines.append("Note: the work tree is too large to compare completely; changes may go unnoticed.")
+    if ev["work"]["problem"]:
+        lines.append("Cannot be finished like this, the state of the files is not fully known: " + ev["work"]["problem"])
     if st.get("limit") and st["status"] == "active":
         lines.append("Usage limit: waiting until " + stamp(st["limit"]["until"]))
     if st.get("waiting"):

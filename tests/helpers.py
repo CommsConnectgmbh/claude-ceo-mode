@@ -55,7 +55,13 @@ if mode in ("approve", "reject", "confirm"):
     answer("Verdict follows. {not json}\\n" + json.dumps(body))
 elif mode == "touch-approve":  # a reviewer that breaks the read-only rule
     open("sneaky.txt", "w").write("x")
-    answer(json.dumps({"review_id": ident.group(2), "verdict": "approve"}))
+    answer(json.dumps({"review_id": ident.group(2), "verdict": "approve", "manual_confirmed": [], "findings": []}))
+elif mode == "no-schema":  # right id and verdict, but not the agreed structure
+    answer(json.dumps({"review_id": ident.group(2), "verdict": "approve", "findings": "none"}))
+elif mode == "confidential-fail":  # the user marks the run as Claude only while this provider is busy
+    subprocess.run([sys.executable, os.environ["FAKE_CEO"], "no-handoff", "--session", os.environ["FAKE_SESSION"]],
+                   check=True, stdout=subprocess.DEVNULL)
+    sys.exit(1)
 elif mode == "work":  # does the job
     open("done.txt", "w").write("done")
     if ident:

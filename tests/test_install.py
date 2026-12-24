@@ -1,9 +1,16 @@
+import contextlib
+import io
 import json
 import os
 import subprocess
+import sys
 import unittest
+from unittest import mock
 
 from helpers import REPO, Case, mode
+
+sys.path.insert(0, os.path.join(REPO, "tools"))
+import installer  # noqa: E402
 
 FOREIGN = {
     "model": "opus",
@@ -42,7 +49,7 @@ class Install(Case):
         hooks = json.loads(self.raw())["hooks"]
         return sorted(e for e, groups in hooks.items() for g in groups for h in g["hooks"] if "ceo_hook.py" in h["command"])
 
-    EVENTS = ["PreToolUse", "SessionStart", "Stop", "StopFailure", "UserPromptExpansion"]
+    EVENTS = ["PreToolUse", "SessionStart", "Stop", "Stop", "StopFailure", "UserPromptExpansion"]
 
     def test_fresh_home_and_back(self):
         out = self.run_script("install.sh")
@@ -113,6 +120,80 @@ class Install(Case):
         self.assertTrue(os.path.islink(self.settings))
         self.run_script("uninstall.sh")
         self.assertEqual((os.path.islink(self.settings), self.raw()), (True, "{}"))
+
+    def test_a_wrapper_around_our_hook_is_foreign(self):
+        script = os.path.join(self.base, "skills", "ceo", "scripts", "ceo_hook.py")
+        mine = {"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "my-wrapper --log x python3 \"%s\"" % script}]}]}}
+        self.put(json.dumps(mine))
+        self.run_script("install.sh")
+        self.assertEqual(json.loads(self.raw())["hooks"]["Stop"][0], mine["hooks"]["Stop"][0])
+        self.run_script("install.sh")
+        self.run_script("uninstall.sh")
+        self.assertEqual(json.loads(self.raw()), mine)
+
+    def test_an_edit_during_the_run_is_not_overwritten(self):
+        self.put(json.dumps(FOREIGN))
+        late = json.dumps(dict(FOREIGN, model="edited meanwhile"))
+        real = installer.without_ours
+
+        def slow(*args):
+            result = real(*args)
+            self.put(late)
+            return result
+        for action in (installer.install, installer.uninstall):
+            with self.subTest(action.__name__), mock.patch.object(installer, "without_ours", slow), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(installer.InstallError, "changed"):
+                    action(self.base)
+                self.assertEqual(self.raw(), late)
+            self.put(json.dumps(FOREIGN))
+            self.run_script("install.sh")
+
+    def test_a_manipulated_manifest_deletes_nothing_else(self):
+        self.run_script("install.sh")
+        victim = os.path.join(self.tmp, "victim.txt")
+        inside = os.path.join(self.base, "skills", "ceo", "mine.txt")
+        for path in (victim, inside):
+            with open(path, "w") as fh:
+                fh.write("keep")
+        manifest = os.path.join(self.base, "skills", "ceo", ".ceo-mode-install.json")
+        with open(manifest) as fh:
+            info = json.load(fh)
+        info["files"] = [victim, "mine.txt"]  # an earlier version believed this list
+        with open(manifest, "w") as fh:
+            json.dump(info, fh)
+        self.run_script("uninstall.sh")
+        self.assertEqual((os.path.exists(victim), os.path.exists(inside)), (True, True))
+        self.assertNotIn("skills/ceo/SKILL.md", self.tree())
+
+    def test_linked_directories_are_refused(self):
+        for name in ("skills/ceo", "skills/ceo/scripts"):
+            with self.subTest(name):
+                self.run_script("install.sh")
+                path = os.path.join(self.base, *name.split("/"))
+                elsewhere = os.path.join(self.tmp, "elsewhere")
+                os.rename(path, elsewhere)
+                os.symlink(elsewhere, path)
+                before = sorted(os.listdir(elsewhere))
+                for script in ("uninstall.sh", "install.sh"):
+                    self.assertIn("link", self.run_script(script, code=1))
+                self.assertEqual(sorted(os.listdir(elsewhere)), before)
+                os.unlink(path)
+                os.rename(elsewhere, path)
+                self.run_script("uninstall.sh")
+
+    def test_a_manipulated_manifest_cannot_remove_foreign_settings(self):
+        self.put(json.dumps(FOREIGN))
+        self.run_script("install.sh")
+        manifest = os.path.join(self.base, "skills", "ceo", ".ceo-mode-install.json")
+        with open(manifest) as fh:
+            info = json.load(fh)
+        info["existed"] = False
+        with open(manifest, "w") as fh:
+            json.dump(info, fh)
+        self.run_script("uninstall.sh")
+        self.assertEqual(json.loads(self.raw()), FOREIGN)
 
     def test_installed_hook_and_cli_work(self):
         self.run_script("install.sh")

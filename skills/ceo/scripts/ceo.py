@@ -18,11 +18,21 @@ def in_claude():
 
 
 def session_of(args):
-    return args.session or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    return own_session(args, args.session or os.environ.get("CLAUDE_CODE_SESSION_ID") or "")
+
+
+def own_session(args, session):
+    """A forked session still has the old session id in its conversation. Only the original may write."""
+    own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if in_claude() and own and session and session != own and args.command not in ("status", "brief"):
+        raise core.CeoError("this run belongs to another session (%s, this one is %s). A fork does not take the run along; "
+                            "the user can start a new one with /ceo" % (session, own))
+    return session
 
 
 def run_of(args):
     if args.run:
+        own_session(args, core.load(args.run)["session"])
         return args.run
     run_id = core.run_for_session(session_of(args))
     if not run_id:
@@ -145,23 +155,19 @@ def cmd_check(args):
 def cmd_block(args):
     with core.edit(run_of(args)) as st:
         require(st, "active", "stalled")
-        gate = core.find_gate(st, args.gate)
-        if core.gate_state(st, gate, core.signing_key()) == "passed":
-            raise core.CeoError("%s already passed; there is nothing to block" % args.gate)
-        gate["blocked"] = {"at": core.stamp(), "reason": args.reason, "needs": args.needs}
-        core.event(st, "gate blocked", gate=gate["id"], why=args.reason)
+        core.block(st, args.gate, args.reason, args.needs, core.signing_key())
     print("%s blocked; it will be listed as unfinished in the final report." % args.gate)
 
 
 def cmd_unblock(args):
-    with core.edit(run_of(args)) as st:
+    with core.claim(run_of(args)) as st:
         require(st, "active", "stalled", "blocked")
         gate = core.find_gate(st, args.gate)
         if not gate.get("blocked"):
             raise core.CeoError("%s is not blocked" % args.gate)
         gate.setdefault("history", []).append({"at": core.stamp(), "unblocked": gate.pop("blocked")})
         if st["status"] == "blocked":
-            st["status"], st["ended_at"] = "active", None
+            core.reactivate(st)
         core.event(st, "gate unblocked", gate=gate["id"])
     print("%s is open again." % args.gate)
 
@@ -175,7 +181,8 @@ def cmd_decide(args):
 
 def cmd_review(args):
     record = agents.review(run_of(args), core.load_config(strict=True), lambda text: print(text, flush=True))
-    print("%s by %s" % (record["verdict"].upper(), record["provider"]))
+    print("%s by %s%s" % (record["verdict"].upper(), record["provider"],
+                          "" if record["independent"] else " (NOT INDEPENDENT: it also worked on this run)"))
     for finding in record["findings"]:
         print("- " + core.finding_text(finding))
     if record["manual_confirmed"]:
@@ -210,7 +217,7 @@ def cmd_finish(args):
     if st["status"] in ("active", "stalled"):
         work = core.work_state(st)
         with core.edit(run_id) as st:
-            core.settle(st, core.evaluate(st, key, work))
+            core.settle(st, key, work)
     print(core.report(st, key))
     if st["status"] in ("done", "blocked"):
         return 0 if st["status"] == "done" else 3
@@ -220,6 +227,8 @@ def cmd_finish(args):
         missing.append("gates (none defined)")
     if not ev["approved"]:
         missing.append("a valid approving review")
+    elif ev["stale"] or ev["work"]["problem"]:
+        missing.append("checks and review on the present state of the files")
     print("\nNot finished. Missing: " + ", ".join(missing))
     return 1
 
@@ -233,7 +242,7 @@ def cmd_stop(args):
 
 
 def stop_run(run_id, reason=None):
-    with core.edit(run_id) as st:
+    with core.claim(run_id) as st:
         if st["status"] in ("done", "stopped"):
             raise core.CeoError("run is already " + st["status"])
         st["status"], st["ended_at"], st["waiting"] = "stopped", core.now(), None
@@ -249,9 +258,9 @@ def cmd_resume(args):
 
 
 def resume_run(run_id):
-    with core.edit(run_id) as st:
+    with core.claim(run_id) as st:
         require(st, "stalled", "stopped", "blocked")
-        st["status"], st["ended_at"] = "active", None
+        core.reactivate(st)
         st["progress"].update(blocks=0, total=0)
         st["watch"].update(no_progress=0, total=0, retry_at=0, limit_hits=0)
         core.event(st, "resumed by the user")
@@ -261,7 +270,8 @@ def cmd_no_handoff(args):
     with core.edit(run_of(args)) as st:
         st["no_handoff"] = True
         core.event(st, "claude only")
-    print("This run now stays with Claude. That cannot be undone for this run.")
+    print("This run now stays with Claude. That cannot be undone for this run. A provider that is already at work keeps "
+          "what it was given.")
 
 
 def cmd_brief(args):

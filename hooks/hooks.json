@@ -27,7 +27,8 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 120 }
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 120 },
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" wake", "timeout": 86400, "asyncRewake": true }
         ]
       }
     ],

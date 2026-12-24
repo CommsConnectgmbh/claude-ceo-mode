@@ -16,6 +16,29 @@ SENSITIVE = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.k
              "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc", ".npmrc", ".pypirc", "credentials*.json")
 
 
+POLL = 2.0
+SEVERITIES = ("high", "medium", "low")
+
+# Without a terminal, Gemini CLI may leave plan mode on its own and then approves every tool (its docs call this
+# YOLO mode). An approval mode alone is therefore no limit; these policies are.
+GEMINI_POLICY = {
+    "review": """[[rule]]
+toolName = ["read_file", "list_directory", "glob", "grep_search"]
+decision = "allow"
+priority = 999
+
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 998
+""",
+    "work": """[[rule]]
+toolName = ["enter_plan_mode", "exit_plan_mode"]
+decision = "deny"
+priority = 999
+"""}
+
+
 def sensitive(name):
     return any(fnmatch.fnmatch(os.path.basename(name).lower(), p) for p in SENSITIVE)
 
@@ -34,27 +57,49 @@ def review_order(st, config):
     return sorted(wanted, key=lambda p: p in st.get("authors", []))
 
 
-def call(command, prompt, cwd, folder, label, timeout, st, on_start=None):
-    """Run one provider with the prompt on stdin. Returns (text or None, problem or None)."""
-    base = os.path.join(core.private_dir(folder), "%s-%s" % (label, secrets.token_hex(3)))
-    output, log, prompt_file = base + ".out", base + ".log", base + ".prompt"
+def call(run_id, provider, job, prompt, config):
+    """Run one provider for "review" or "work", prompt on stdin. Returns (text or None, problem or None)."""
+    command = config["commands"]["%s_%s" % (provider, job)]
+    timeout = config["review"]["timeout_seconds"] if job == "review" else config["watch"]["idle_timeout_seconds"]
+    folder = core.private_dir(os.path.join(core.run_dir(run_id), "reviews" if job == "review" else "handoffs"))
+    base = os.path.join(folder, "%s-%s" % (provider, secrets.token_hex(3)))
+    output, log, prompt_file, policy = base + ".out", base + ".log", base + ".prompt", base + ".toml"
     core.write_atomic(prompt_file, prompt)
-    argv = [a.replace("{output}", output) for a in command]
+    if any("{policy}" in a for a in command):
+        core.write_atomic(policy, GEMINI_POLICY[job])
+    argv, proc = [a.replace("{output}", output).replace("{policy}", policy) for a in command], None
     try:
         with open(prompt_file, "rb") as stdin, core.open_private(log) as out, core.open_private(log + ".err") as err:
-            proc = subprocess.Popen(argv, cwd=cwd, stdin=stdin, stdout=out, stderr=err, env=core.clean_env(st),
-                                    start_new_session=os.name != "nt")
+            # Whoever changes the policy, stops the run or takes it over needs the same lock, so none of
+            # that can slip in between this last look and the start.
+            with core.edit(run_id) as st:
+                if provider not in allowed_providers(st, [provider]):
+                    return None, "not started, this run is Claude only"
+                if job == "work" and (st["status"] != "active" or core.withdrawn(st)):
+                    return None, "not started, " + (core.withdrawn(st) or "run is " + st["status"])
+                proc = subprocess.Popen(argv, cwd=st["cwd"], stdin=stdin, stdout=out, stderr=err,
+                                        env=core.clean_env(st), start_new_session=os.name != "nt")
+                if job == "work":
+                    st["runner"] = dict(core.identify(proc.pid) or {"pid": proc.pid, "start": "gone"}, kind=provider)
+                    if provider not in st["authors"]:
+                        st["authors"].append(provider)
+            deadline = time.monotonic() + timeout
             try:
-                if on_start:
-                    on_start(proc.pid)
-                code = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                core.kill_group(proc)
-                return None, "timed out after %s s" % timeout
+                while True:
+                    try:
+                        code = proc.wait(timeout=min(POLL, max(0, deadline - time.monotonic())))
+                        break
+                    except subprocess.TimeoutExpired:
+                        why = core.withdrawn(core.load(run_id)) if job == "work" else None
+                        if why or time.monotonic() >= deadline:
+                            core.kill_group(proc)
+                            return None, why or "timed out after %s s" % timeout
             except BaseException:
                 core.kill_group(proc)
                 raise
     except OSError as exc:
+        if proc:  # it runs, but could not be recorded
+            core.kill_group(proc)
         return None, "cannot start %s: %s" % (argv[0], exc.strerror or exc)
     text = core.read_tail(output, 1 << 20) if "{output}" in " ".join(command) else ""
     text = text or core.read_tail(log, 1 << 20)
@@ -81,6 +126,22 @@ def find_json(text, field, nonce):
             if isinstance(value, dict) and value.get(field) == nonce:
                 found = value
     return found
+
+
+def malformed(answer):
+    """Why a reviewer's answer does not have the agreed structure, or None."""
+    if answer.get("verdict") not in ("approve", "reject"):
+        return "verdict"
+    confirmed, findings = answer.get("manual_confirmed"), answer.get("findings")
+    if not isinstance(confirmed, list) or not all(isinstance(g, str) for g in confirmed):
+        return "manual_confirmed"
+    if not isinstance(findings, list) or (answer["verdict"] == "reject" and not findings):
+        return "findings"
+    for f in findings:
+        if not isinstance(f, dict) or f.get("severity") not in SEVERITIES or not isinstance(f.get("detail"), str) \
+                or not f["detail"].strip() or not all(isinstance(f.get(k) or "", str) for k in ("gate", "file")):
+            return "findings"
+    return None
 
 
 # --- material --------------------------------------------------------------
@@ -195,16 +256,37 @@ def review_prompt(st, ev, nonce, config):
 # --- review ----------------------------------------------------------------
 
 def run_all_checks(run_id, key, config, log=lambda text: None):
-    """Run every check that is not blocked. Returns ids of failed gates."""
-    failed = []
-    for gate in core.load(run_id)["gates"]:
-        if gate.get("removed") or gate.get("blocked") or gate.get("kind") == "manual":
-            continue
-        evidence = core.run_check(run_id, gate["id"], key, config)
-        log("%s: exit %s" % (gate["id"], evidence["exit"]))
-        if evidence["exit"] != 0:
-            failed.append(gate["id"])
-    return failed
+    """Run every check that is not blocked until all have passed on the same files. Returns (state, facts).
+
+    A check may write files (a build, for example), so a second round follows if one did. If that changes
+    files again, there is no common state and never will be."""
+    ev = core.evaluate(core.load(run_id), key)
+    for attempt in (1, 2):
+        if ev["work"]["problem"]:
+            raise core.CeoError("no review possible, the state of the files is not fully known: " + ev["work"]["problem"])
+        failed, changed = [], []
+        for gate in core.load(run_id)["gates"]:
+            if gate.get("removed") or gate.get("blocked") or gate.get("kind") == "manual":
+                continue
+            evidence = core.run_check(run_id, gate["id"], key, config)
+            log("%s: exit %s" % (gate["id"], evidence["exit"]))
+            if evidence["exit"] != 0:
+                failed.append(gate["id"])
+            if evidence["changed"]:
+                changed.append(gate["id"])
+        if failed:
+            raise core.CeoError("checks fail, so no review was requested: " + ", ".join(failed))
+        st = core.load(run_id)
+        ev = core.evaluate(st, key)
+        if not ev["stale"] and not ev["work"]["problem"]:
+            return st, ev
+        if attempt == 1:
+            log("%s changed files; running all checks once more" % (", ".join(changed) or "something else"))
+    if changed:
+        raise core.CeoError(
+            "no common state for all checks: %s changes files every time it runs. Let it write to a path that git ignores "
+            "or outside of the project, or make its output the same every time." % ", ".join(changed))
+    raise core.CeoError("no common state for all checks: something else keeps changing files. End it, then review again.")
 
 
 def review(run_id, config, log=lambda text: None):
@@ -221,39 +303,37 @@ def review(run_id, config, log=lambda text: None):
         raise core.CeoError("review limit reached (%s); raise review.max_reviews in config.json to continue"
                             % config["review"]["max_reviews"])
     with core.lock(os.path.join(core.run_dir(run_id), "review.lock"), timeout=0):
-        failed = run_all_checks(run_id, key, config, log)
-        if failed:
-            raise core.CeoError("checks fail, so no review was requested: " + ", ".join(failed))
-        st = core.load(run_id)
-        ev = core.evaluate(st, key)
-        if ev["work"]["error"]:
-            raise core.CeoError("work state cannot be read: " + ev["work"]["error"])
-        if ev["review"]:
-            if ev["approved"]:
-                return ev["review"]
+        st, ev = run_all_checks(run_id, key, config, log)
+        if ev["approved"] and not ev["unfinished"]:
+            return ev["review"]
+        if ev["review"] and not ev["approved"]:
             raise core.CeoError("nothing changed since the last rejection; fix the findings or record with "
                                 "'decide' why they are wrong")
-        problems = []
-        for provider in review_order(st, config):
+        tried, problems = [], []
+        while True:
+            # Read again for every provider: the run may have become Claude only in the meantime.
+            provider = next((p for p in review_order(core.load(run_id), config) if p not in tried), None)
+            if not provider:
+                raise core.CeoError("no reviewer gave a verdict (%s)" % ("; ".join(problems) or "no provider allowed"))
+            tried.append(provider)
             log("asking %s for a review" % provider)
             nonce = secrets.token_hex(8)
-            text, problem = call(config["commands"][provider + "_review"], review_prompt(st, ev, nonce, config),
-                                 st["cwd"], os.path.join(core.run_dir(run_id), "reviews"), provider,
-                                 config["review"]["timeout_seconds"], st)
+            text, problem = call(run_id, provider, "review", review_prompt(st, ev, nonce, config), config)
             answer = find_json(text, "review_id", nonce) if text else None
-            if not answer or answer.get("verdict") not in ("approve", "reject"):
-                problem = problem or "no verdict in the answer"
+            if not problem:
+                wrong = malformed(answer) if answer else None
+                problem = "no verdict in the answer" if not answer else \
+                    "answer does not have the agreed structure: " + wrong if wrong else None
+            if problem:
                 problems.append("%s: %s" % (provider, problem))
                 log(problems[-1])
                 continue
-            confirmed = answer.get("manual_confirmed")
-            findings = answer.get("findings")
             manual = [g["id"] for g in st["gates"] if g.get("kind") == "manual" and not g.get("removed")
                       and not g.get("blocked")]
             record = {"at": core.stamp(), "provider": provider, "verdict": answer["verdict"],
-                      "target": ev["target"],
-                      "manual_confirmed": [g for g in manual if g in confirmed] if isinstance(confirmed, list) else [],
-                      "findings": findings[:50] if isinstance(findings, list) else []}
+                      "target": ev["target"], "independent": provider not in st["authors"],
+                      "manual_confirmed": [g for g in manual if g in answer["manual_confirmed"]],
+                      "findings": answer["findings"][:50]}
             record["sig"] = core.sign(record, run_id, key)
             with core.edit(run_id) as fresh:
                 fresh["reviews"].append(record)
@@ -262,7 +342,6 @@ def review(run_id, config, log=lambda text: None):
             if core.review_target(after, key, core.work_state(after)["hash"]) != ev["target"]:
                 raise core.CeoError("something changed while the review was running, so the verdict is void; review again")
             return record
-        raise core.CeoError("no reviewer gave a verdict (%s)" % ("; ".join(problems) or "no provider allowed"))
 
 
 # --- handoff ---------------------------------------------------------------
@@ -308,7 +387,7 @@ Finish with exactly one JSON object and nothing after it:
 """
 
 
-def handoff(run_id, provider, config, on_start=None):
+def handoff(run_id, provider, config):
     """Let another provider work on the run. Returns a problem or None. Judging happens afterwards."""
     key = core.signing_key()
     st = core.load(run_id)
@@ -317,23 +396,19 @@ def handoff(run_id, provider, config, on_start=None):
     nonce = secrets.token_hex(8)
     prompt = HANDOFF_PROMPT % {"nonce": nonce, "brief": brief(st, core.evaluate(st, key))}
     begun = time.monotonic()
-    text, problem = call(config["commands"][provider + "_work"], prompt, st["cwd"],
-                         os.path.join(core.run_dir(run_id), "handoffs"), provider,
-                         config["watch"]["idle_timeout_seconds"], st, on_start)
+    text, problem = call(run_id, provider, "work", prompt, config)
     answer = (find_json(text, "handoff_id", nonce) if text else None) or {}
     with core.edit(run_id) as st:
-        if provider not in st["authors"]:
-            st["authors"].append(provider)
         for entry in answer.get("decisions") or []:
             if isinstance(entry, dict) and entry.get("what"):
                 st["decisions"].append({"at": core.stamp(), "by": provider, "what": str(entry["what"]),
                                         "why": str(entry.get("why") or "not given")})
         for entry in answer.get("blocked") or []:
-            if isinstance(entry, dict) and entry.get("reason") and entry.get("needs"):
-                for gate in st["gates"]:
-                    if gate["id"] == entry.get("gate") and not gate.get("removed"):
-                        gate["blocked"] = {"at": core.stamp(), "by": provider, "reason": str(entry["reason"]),
-                                           "needs": str(entry["needs"])}
+            if isinstance(entry, dict):
+                try:
+                    core.block(st, entry.get("gate"), entry.get("reason"), entry.get("needs"), key, provider)
+                except core.CeoError as exc:
+                    core.event(st, "block refused", by=provider, why=str(exc))
         core.event(st, "handoff", provider=provider, problem=problem, seconds=round(time.monotonic() - begun),
                    summary=core.shorten(answer.get("summary") or "", 500))
     return problem

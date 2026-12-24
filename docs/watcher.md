@@ -13,7 +13,11 @@ macOS and Linux only.
 
 ## When it acts
 
-Only if all of this is true: the run is active (not in planning, stopped, stalled or finished), neither the session's process nor an earlier child is alive (process id and start time), no other process has the session open (Claude Code's session files and the process list), nothing changed in the last minute, and no other watcher holds the run.
+Only if all of this is true: the run is active and the current one of its session (not in planning, stopped, stalled or finished), neither the session's process nor an earlier child is alive (process id and start time), no other process has the session open (Claude Code's session files and the process list), nothing changed in the last minute, and no other watcher holds the run.
+
+**You always go first.** Starting, stopping and resuming use one claim per session. If you open the session while the watcher is about to start, it does not start. If its process is already working (Claude, or another provider after a handoff), the watcher ends that process, and only that one, and leaves the session to you. Files can be half finished then, so look at `git status`. If the watcher itself is no longer running, nobody ends its child; the note at the start of your session names the process id.
+
+`/ceo stop` also ends a process the watcher has started. Stalled runs are reported with their reason, but only `/ceo resume` continues them.
 
 **Closing Claude Code does not stop a run.** If you want it to end, type `/ceo stop` first, or `python3 ~/.claude/skills/ceo/scripts/ceo.py stop --run <id>` in your terminal.
 
@@ -21,7 +25,7 @@ An open Claude Code window that waits at a usage limit counts as alive. Claude C
 
 ## Usage limits
 
-With `watch.on_limit: "wait"` (default) it waits until the reset time and continues. With `"handoff"` it gives Codex, then Gemini, a brief with task, gates, decisions and state, and lets it work in the same directory. After that the watcher runs the checks and asks for a review. If the run is still open when the limit ends, Claude continues.
+With `watch.on_limit: "wait"` (default) it waits until the reset time and continues. With `"handoff"` it gives Codex, then Gemini, a brief with task, gates, decisions and state, and lets it work in the same directory. After that the watcher runs the checks, outside of any sandbox and with your user rights, and asks for a review. If the run is still open when the limit ends, Claude continues.
 
 Runs marked "Claude only" and runs without gates are never handed over.
 
