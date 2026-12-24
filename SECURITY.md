@@ -23,7 +23,8 @@ Content from the repository reaches the reviewer. A manipulated file could try t
 - **A short overlap with the watcher.** If you open a session while the watcher's process is working on it, both exist until the watcher has noticed and ended its own.
 - **A run belongs to a session, not to a folder.** The hooks follow the session id, also when the session changes its directory. Another session in the same folder is not held.
 - **The reviewer may have taken part.** If nobody else answers, a provider that worked on the run reviews it, and the report says "NOT INDEPENDENT". `review.providers` rules that out, see the [example](docs/configuration.md#independent-reviewers-only).
+- **Background work postpones the loop guard.** While a run waits for the same background task, stops are let through and not counted. `max_background_wait_seconds` ends that; then stops are held back and counted again.
 - **settings.json has no lock.** The installer checks for other changes directly before it replaces the file. A write in the instant between the two would be lost. The installer keeps a backup of the file from before the installation.
-- **A linked `skills` folder is followed**, because that is common with dotfiles. Removal deletes only the fixed list of our own files in `skills/ceo`, and refuses if `ceo` or `ceo/scripts` itself is a link.
+- **A linked `skills` folder is followed**, because that is common with dotfiles. Removal deletes only the fixed list of our own files in `skills/ceo` and Python's cache folder `scripts/__pycache__`, and refuses if `ceo` or `ceo/scripts` itself is a link.
 
 State lives in `~/.claude/ceo` (directories 0700, files 0600) and contains your tasks, check output, prompts and logs in plain text. Delete `runs/<id>` when you no longer need it.

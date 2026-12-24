@@ -33,6 +33,13 @@ class Review(Case):
             self.assertIn(part, prompt)
         self.assertNotIn("TOPSECRET", prompt)
 
+    def test_prompt_hands_open_decisions_to_the_agent_and_allows_real_blocks(self):
+        self.ceo("review")
+        prompt = " ".join(self.prompt("codex").split())
+        self.assertIn("Never reject because the user has not chosen", prompt)
+        self.assertIn("A missing preference is not a block", prompt)
+        self.assertIn("every block is real", prompt)
+
     def test_committed_work_is_in_the_diff(self):
         self.git("add", ".")
         self.git("commit", "-qm", "work")
@@ -216,6 +223,22 @@ class Successor(Case):
         out = self.review(self.successor)
         self.assertEqual(self.calls("gemini") + self.calls("claude"), [])
         self.assertIn("another run", out)
+
+    def test_no_successor_can_begin_while_a_reviewer_is_being_started(self):
+        os.environ["FAKE_CODEX"] = "approve"
+        real, seen = agents.subprocess.Popen, []
+
+        def popen(argv, *args, **kwargs):
+            if argv[0] == "codex":
+                try:
+                    with core.lock(core.pointer_path(self.session) + ".lock", timeout=0.1):
+                        seen.append("free")
+                except core.Locked:
+                    seen.append("held")
+            return real(argv, *args, **kwargs)
+        with mock.patch.object(agents.subprocess, "Popen", popen):
+            self.ceo("review")
+        self.assertEqual(seen, ["held"])
 
     def test_every_reviewer_gets_the_same_material(self):
         self.write("base.txt", "BEFORE")

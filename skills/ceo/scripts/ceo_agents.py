@@ -70,9 +70,9 @@ def call(run_id, provider, job, prompt, config):
     argv, proc = [a.replace("{output}", output).replace("{policy}", policy) for a in command], None
     try:
         with open(prompt_file, "rb") as stdin, core.open_private(log) as out, core.open_private(log + ".err") as err:
-            # Whoever changes the policy, stops the run or takes it over needs the same lock, so none of
-            # that can slip in between this last look and the start.
-            with core.edit(run_id) as st:
+            # Whoever changes the policy, stops the run, takes it over or starts the next one in this session
+            # needs the same locks, so none of that can slip in between this last look and the start.
+            with core.claim(run_id) as st:
                 if provider not in allowed_providers(st, [provider]):
                     return None, "not started, this run is Claude only"
                 if job == "work" and core.withdrawn(st):
@@ -219,13 +219,22 @@ REVIEW_PROMPT = """You are the independent reviewer of work done by another AI a
 Work read-only: do not change, create or delete anything.
 
 Decide whether the TASK is really done. Read files in the working directory where the material is not enough.
+
+The user has handed over every open decision for this run and will not be asked. Whatever the task leaves open or calls
+undecided (formats, names, colours, wording, priorities, even if the user mentions having an opinion) is for the agent to
+decide. A recorded, sensible decision settles it. Never reject because the user has not chosen or confirmed something.
+
+A gate can be marked "blocked" with a reason and what the user has to provide. Your approval then means: everything that
+is not blocked is done, and every block is real. The run ends as "blocked", not as "done". A blocked gate being unmet, and
+whatever follows directly from it, is therefore no reason to reject.
+
 Reject if any of these holds:
-- a part of the task is missing, stubbed, or only claimed
+- a part of the task that is not blocked is missing, stubbed, or only claimed
 - a gate check would also pass without the work (it is vacuous, or tests were weakened to make it pass)
 - a gate was removed or weakened without a convincing reason, or an important requirement has no gate
 - the change contains a defect that breaks the task or something that worked before
 - a decision contradicts the task or oversteps it
-- a gate is marked blocked although the agent could have solved it alone. Real blocks are missing access, money, or an irreversible effect on the outside world
+- a gate is marked blocked although the agent could have solved it alone. Real blocks are missing access, missing input that only the user has (a file, account or fact), money, or an irreversible effect on the outside world. A missing preference is not a block
 Do not reject for taste. Name concrete evidence for every finding.
 
 Manual gates have no command. For each one, verify the outcome yourself. List its id in "manual_confirmed" only if you

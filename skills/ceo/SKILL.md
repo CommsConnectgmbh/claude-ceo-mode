@@ -45,7 +45,7 @@ Before you change anything, turn the task into gates: every promised outcome get
 - Take the sensible option yourself and record what matters: `ceo decide "<what>" --why "<why>"`.
 - After each part: `ceo check` (or `ceo check g2`). Only checks run by this tool count.
 - Stay within the task. Report extra ideas at the end. Permissions, hooks and rules of the user stay in force; never work around them.
-- Real limits only (missing access, money, irreversible effect on the outside world): `ceo block g3 --reason "..." --needs "<exactly what the user must do>"`. Then continue with the other gates. A hard task is not a limit. If the review rejects a block, run `ceo unblock g3` and solve it, or record with `ceo decide` why it is real and review again.
+- Real limits only (missing access, a file or fact only the user has, money, irreversible effect on the outside world): `ceo block g3 --reason "..." --needs "<exactly what the user must do>"`. Then continue with the other gates. A hard task is not a limit, and neither is a choice the user left open: choose, record it, build it. If the review rejects a block, run `ceo unblock g3` and solve it, or record with `ceo decide` why it is real and review again.
 
 ## 5. Finish
 
