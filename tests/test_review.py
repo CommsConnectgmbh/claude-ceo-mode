@@ -224,6 +224,32 @@ class Successor(Case):
         self.assertEqual(self.calls("gemini") + self.calls("claude"), [])
         self.assertIn("another run", out)
 
+    def test_a_running_reviewer_is_ended_when_its_run_is_over(self):
+        os.environ["FAKE_CODEX"] = "hang"
+        real = agents.obsolete
+        for name, action in (("stopped", lambda: self.ceo("stop", "--run", self.run_id)), ("replaced", self.replace)):
+            with self.subTest(name):
+                calls, killed = [], []
+
+                def obsolete(st, job):
+                    calls.append(1)
+                    if len(calls) == 2:  # 1: before the start, 2: while it runs
+                        action()
+                        st = core.load(st["id"])
+                    return real(st, job)
+                kill = core.kill_group
+                with mock.patch.object(agents, "obsolete", obsolete), mock.patch.object(agents, "POLL", 0.05), \
+                        mock.patch.object(core, "kill_group", lambda p: (killed.append(1), kill(p))):
+                    out = agents.call(self.run_id, "codex", "review", "x", core.load_config())
+                self.assertTrue(killed)
+                self.assertRegex(out[1], "run is stopped|another run")
+                self.run_id = self.start(task="next")
+
+    def replace(self):
+        with core.edit(self.run_id) as st:
+            st["status"] = "stalled"
+        self.start("--no-handoff", task="confidential")
+
     def test_no_successor_can_begin_while_a_reviewer_is_being_started(self):
         os.environ["FAKE_CODEX"] = "approve"
         real, seen = agents.subprocess.Popen, []

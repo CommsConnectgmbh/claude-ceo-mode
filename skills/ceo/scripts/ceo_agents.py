@@ -57,6 +57,17 @@ def review_order(st, config):
     return sorted(wanted, key=lambda p: p in st.get("authors", []))
 
 
+def obsolete(st, job):
+    """Why a provider must not start, or go on reading the folder, for this run. None if all is well."""
+    if job == "work" and core.withdrawn(st):
+        return core.withdrawn(st)
+    if st["status"] != "active" and (job == "work" or st["status"] != "stalled"):
+        return "run is " + st["status"]
+    if core.run_for_session(st["session"]) != st["id"]:
+        return "the session works on another run now"
+    return None
+
+
 def call(run_id, provider, job, prompt, config):
     """Run one provider for "review" or "work", prompt on stdin. Returns (text or None, problem or None)."""
     command = config["commands"]["%s_%s" % (provider, job)]
@@ -75,12 +86,8 @@ def call(run_id, provider, job, prompt, config):
             with core.claim(run_id) as st:
                 if provider not in allowed_providers(st, [provider]):
                     return None, "not started, this run is Claude only"
-                if job == "work" and core.withdrawn(st):
-                    return None, "not started, " + core.withdrawn(st)
-                if st["status"] != "active" and (job == "work" or st["status"] != "stalled"):
-                    return None, "not started, run is " + st["status"]
-                if core.run_for_session(st["session"]) != run_id:
-                    return None, "not started, the session works on another run now"
+                if obsolete(st, job):
+                    return None, "not started, " + obsolete(st, job)
                 proc = subprocess.Popen(argv, cwd=st["cwd"], stdin=stdin, stdout=out, stderr=err,
                                         env=core.clean_env(st), start_new_session=os.name != "nt")
                 if job == "work":
@@ -94,7 +101,7 @@ def call(run_id, provider, job, prompt, config):
                         code = proc.wait(timeout=min(POLL, max(0, deadline - time.monotonic())))
                         break
                     except subprocess.TimeoutExpired:
-                        why = core.withdrawn(core.load(run_id)) if job == "work" else None
+                        why = obsolete(core.load(run_id), job)
                         if why or time.monotonic() >= deadline:
                             core.kill_group(proc)
                             return None, why or "timed out after %s s" % timeout
