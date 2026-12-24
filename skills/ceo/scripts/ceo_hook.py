@@ -246,11 +246,11 @@ def on_command(payload):
                    % (st["id"], st["status"]))
 
 
-# "CEO mode" by name, or a request to work "as CEO". Other mentions of a CEO ("such as CEO and CFO") do not count.
+# "CEO mode" by name or "as CEO". Clear mentions of a person or role do not count; the rest is for Claude to judge.
 CEO_WORDS = re.compile(
     r"\bceo[\s-]*(mode|modus)\b"
-    r"|\b(do|work|act|handle|continue|finish|build|mach\w*|arbeite\w*|erledige?|bearbeite|übernimm|agiere)\b"
-    r"[^.!?\n]{0,80}(?<!\bsuch )(?<!\bwell )(?<!\bsoon )\b(as|als)\s+ceo\b(?!\s+(of|and|von|der|bei)\b)", re.I)
+    r"|(?<!\bsuch )(?<!\bwell )(?<!\bsoon )(?<!\bappointed )(?<!\bhired )\b(as|als)\s+ceo\b"
+    r"(?!\s+(of|von|der|bei|bestellt|berufen)\b|\s+(and|und|or|oder)\s+c[a-z]o\b)", re.I)
 SLASH_COMMAND = re.compile(r"\s*/[\w:-]+(\s|$)")
 
 
