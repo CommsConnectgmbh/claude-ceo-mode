@@ -19,7 +19,7 @@ Optional file: `~/.claude/ceo/config.json` (or `$CLAUDE_CONFIG_DIR/ceo/config.js
 | `no_handoff` | false | New runs stay with Claude only. |
 | `review.providers` | codex, gemini, claude | Order of reviewers. The next one is asked if one fails. Providers that worked on the task (Claude always did) come last; if one of them has to review, the report says "NOT INDEPENDENT". |
 | `review.timeout_seconds` | 900 | Time limit per reviewer. |
-| `review.max_reviews` | 10 | Verdicts per run. |
+| `review.max_reviews` | 10 | Verdicts per run. Any new check output, even another duration, voids a verdict; this limit keeps that from going on forever. |
 | `review.max_diff_chars` | 200000 | Longer diffs are cut, and the reviewer is told. |
 | `watch.interval_seconds` | 60 | Pause between passes. |
 | `watch.quiet_seconds` | 60 | A run changed more recently than this is left alone. |
@@ -33,6 +33,16 @@ Optional file: `~/.claude/ceo/config.json` (or `$CLAUDE_CONFIG_DIR/ceo/config.js
 | `watch.idle_timeout_seconds` | 7200 | A continued session without any output for this long is ended. Also the time limit of a handoff. |
 | `watch.max_parallel` | 2 | Runs handled at the same time. |
 | `commands` | | Command lines, see below. |
+
+## Independent reviewers only
+
+Claude always counts as a participant. Without it in the list, a run stays open if no other reviewer answers:
+
+```json
+{ "review": { "providers": ["codex", "gemini"] } }
+```
+
+After a handoff the provider that took over is a participant as well. To rule that out too, do not list the same provider in `review.providers` and `watch.handoff_providers`. "Claude only" runs are always reviewed by a fresh Claude process.
 
 ## Commands
 

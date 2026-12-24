@@ -359,6 +359,24 @@ class Limit(Watch):
         self.assertEqual(self.calls("codex") + self.calls("gemini"), [])
         self.assertEqual(self.state()["status"], "active")
 
+    def test_a_handoff_that_fails_before_its_start_does_not_occupy_the_run(self):
+        real = ceo_watch.agents.handoff
+
+        def claude_only(*args):
+            self.ceo("no-handoff")
+            return real(*args)
+        for broken in (dict(new=claude_only), dict(side_effect=OSError("disk full"))):
+            with self.subTest(broken):
+                with core.edit(self.run_id) as st:
+                    st["no_handoff"], st["limit"] = False, {"until": self.clock + 5000, "error": "rate_limit", "at": ""}
+                self.clock += 1000
+                with mock.patch.object(ceo_watch.agents, "handoff", **broken):
+                    self.assertIsNone(self.once(on_limit="handoff")["runner"])
+                self.assertEqual(self.calls("codex") + self.calls("gemini"), [])
+                self.clock += 5000
+        self.modes(claude="finish")
+        self.assertEqual(self.once()["status"], "done", self.lines)
+
     def test_nothing_to_measure_means_no_handoff(self):
         self.ceo("gate", "remove", "g1", "--reason", "x")
         self.clock += 1000

@@ -165,7 +165,7 @@ def lock(path, timeout=10.0):
                 break
             except OSError:
                 if time.monotonic() >= deadline:
-                    raise Locked("locked by another process: " + path)
+                    raise Locked("another process is using this right now, try again in a moment: " + path)
                 time.sleep(0.02)
         yield
     finally:
@@ -353,13 +353,12 @@ def create_run(task, session, cwd, plan=False, no_handoff=False, owner=None):
     with session_lock(session):
         existing = run_for_session(session)
         if existing:
-            with contextlib.suppress(CeoError):  # a broken old run must not prevent a new one
+            with contextlib.suppress(CorruptState):  # a broken old run must not prevent a new one, a busy one must
                 if load(existing)["status"] in LIVE:
                     with edit(existing) as st:
                         st["no_handoff"] = bool(st.get("no_handoff") or no_handoff)
                     return st, False
         run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now())) + "-" + secrets.token_hex(3)
-        private_dir(run_dir(run_id))
         st = {
             "schema": SCHEMA, "id": run_id, "rev": 0, "task": task, "amendments": [], "session": session,
             "cwd": cwd, "status": "planning" if plan else "active", "mode": "plan" if plan else "direct",
@@ -372,8 +371,9 @@ def create_run(task, session, cwd, plan=False, no_handoff=False, owner=None):
             "watch": {"no_progress": 0, "total": 0, "retry_at": 0, "limit_hits": 0},
         }
         event(st, "started", mode=st["mode"])
+        write_atomic(pointer_path(session), run_id)  # first: a crash must not leave an active run that no hook sees
+        private_dir(run_dir(run_id))
         save(st)
-        write_atomic(pointer_path(session), run_id)
     return st, True
 
 
@@ -445,13 +445,9 @@ def gate_state(st, gate, key, review=None):
     return "passed" if evidence.get("exit") == 0 else "failed"
 
 
-# Durations and clock times differ in every run of a check and say nothing about its result.
-VOLATILE = re.compile(r"\d+(?:[.:]\d+)+ ?(?:ms|s\b|sec)?|\b\d+ ?(?:ms|s|secs?|seconds?)\b")
-
-
 def output_digest(gate):
     evidence = gate.get("evidence")
-    return digest(VOLATILE.sub("#", str(evidence.get("tail")))) if isinstance(evidence, dict) else None
+    return digest(str(evidence.get("tail"))) if isinstance(evidence, dict) else None
 
 
 def review_target(st, key, work):
@@ -478,7 +474,7 @@ def evaluate(st, key, work=None):
     unfinished = [g for g, s in states if s not in ("passed", "blocked")]
     # Passed, but not proven on the files as they are now. Only a review runs all checks on one state.
     stale = [g["id"] for g, (_, s) in zip(live, states) if s == "passed" and g.get("kind") != "manual" and (
-        g["evidence"].get("changed") or g["evidence"].get("work") != work["hash"])]
+        work["problem"] or g["evidence"].get("changed") or g["evidence"].get("work") != work["hash"])]
     rejected = bool(last) and signed(last, st["id"], key) and last.get("verdict") == "reject"
     return {
         "states": states, "work": work, "target": target, "approved": bool(approved), "review": current,
@@ -486,7 +482,7 @@ def evaluate(st, key, work=None):
         "complete": bool(states) and all(s == "passed" for s in names) and bool(approved) and not stale
         and not work["problem"],
         # After a rejection only a new review can agree that nothing but blocked gates is left.
-        "blocked_only": "blocked" in names and not unfinished and not rejected,
+        "blocked_only": "blocked" in names and not unfinished and not stale and not rejected,
     }
 
 
@@ -575,7 +571,7 @@ class _Fingerprint:
     content: that can report a change that is none, but does not miss one."""
 
     def __init__(self):
-        self.hash, self.files, self.bytes = hashlib.sha256(), 0, 0
+        self.hash, self.files, self.bytes, self.commits = hashlib.sha256(), 0, 0, []
 
     def add(self, *parts):
         for part in parts:
@@ -610,6 +606,8 @@ class _Fingerprint:
             raise CeoError("repositories are nested too deeply: %s. %s" % (root, WAY_OUT))
         head = git_head(root)
         self.add(b"G", str(head).encode())
+        if head and not depth:
+            self.commits.append(head[:12])
         index = git(root, "ls-files", "-s", "-z")
         if index.returncode:
             raise CeoError("git cannot read the index of " + root)
@@ -653,7 +651,7 @@ def inside(path, parent):
 
 
 def work_state(st):
-    """Fingerprint of every work directory of the run: {"hash", "problem"}. With a problem (tree too large,
+    """Fingerprint of every work directory of the run: {"hash", "problem", "commits"}. With a problem (tree too large,
     unreadable, git fails) the state is not fully known and must never pass as done."""
     roots, mark = [], _Fingerprint()
     try:
@@ -665,8 +663,8 @@ def work_state(st):
                 mark.add(b"ROOT", os.fsencode(entry[0]))
                 (mark.repository if root else mark.tree)(entry[0])
     except (OSError, subprocess.SubprocessError, CeoError) as exc:
-        return {"hash": "unavailable", "problem": str(exc)}
-    return {"hash": mark.hash.hexdigest(), "problem": None}
+        return {"hash": "unavailable", "problem": str(exc), "commits": []}
+    return {"hash": mark.hash.hexdigest(), "problem": None, "commits": mark.commits}
 
 
 # --- processes -------------------------------------------------------------
@@ -871,6 +869,9 @@ def describe(st, ev):
     if st["decisions"]:
         lines.append("Decisions:")
         lines += ["  - %s (%s)" % (shorten(d["what"], 200), shorten(d["why"], 200)) for d in st["decisions"]]
+    if st["status"] == "done":
+        lines.append("Applies to exactly this state of the files: " + ", ".join(
+            ["fingerprint " + ev["work"]["hash"][:16]] + ["commit " + c for c in ev["work"]["commits"]]))
     if ev["work"]["problem"]:
         lines.append("Cannot be finished like this, the state of the files is not fully known: " + ev["work"]["problem"])
     if st.get("limit") and st["status"] == "active":

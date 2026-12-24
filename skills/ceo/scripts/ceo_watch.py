@@ -214,7 +214,10 @@ class Watcher:
         worked = False
         for provider in order:
             self.log("%s: handing over to %s (%s)" % (run_id, provider, why))
-            problem = agents.handoff(run_id, provider, self.config)
+            try:
+                problem = agents.handoff(run_id, provider, self.config)
+            except Exception as exc:  # whatever it is, the run must not stay marked as taken by this process
+                problem = "%s: %s" % (type(exc).__name__, exc)
             if not problem:
                 worked = True
                 break

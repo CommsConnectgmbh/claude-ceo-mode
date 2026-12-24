@@ -57,6 +57,17 @@ class SameState(Case):
         self.ceo("review")
         self.assertIn("DONE", self.ceo("finish"))
 
+    def test_the_report_names_the_state_that_done_applies_to(self):
+        self.gate(check="test -d .")
+        self.ceo("review")
+        self.assertNotIn("Applies to", self.ceo("status"))
+        fingerprint, commit = core.work_state(self.state())["hash"], self.git("rev-parse", "HEAD").strip()
+        self.ceo("finish")
+        self.git("commit", "-q", "--allow-empty", "-m", "later")
+        out = self.ceo("status")
+        self.assertIn(fingerprint[:16], out)
+        self.assertIn(commit[:12], out)
+
     def test_a_change_after_the_fingerprint_prevents_done(self):
         self.gate(check="test -d .")
         self.ceo("review")
@@ -132,6 +143,24 @@ class Blockers(Case):
         for reason, needs in (("", "login"), ("no account", "  ")):
             self.assertIn("needs a reason", self.ceo("block", "g2", "--reason", reason, "--needs", needs, code=2))
         self.assertIsNone(self.state()["gates"][1].get("blocked"))
+
+    def test_blocked_needs_the_other_gates_to_pass_on_the_present_files(self):
+        self.ceo("check", "g1")
+        self.ceo("block", "g2", "--reason", "no account", "--needs", "login")
+        os.unlink(os.path.join(self.project, "done.txt"))
+        self.ceo("finish", code=1)
+        self.assertEqual(self.fire()["decision"], "block")
+        self.assertEqual(self.state()["status"], "active")
+        self.write("done.txt")
+        self.ceo("check", "g1")
+        self.assertIn("BLOCKED", self.fire()["systemMessage"])
+
+    def test_blocked_needs_a_known_state_of_the_files(self):
+        self.ceo("block", "g2", "--reason", "no account", "--needs", "login")
+        with mock.patch.object(core, "WALK_LIMIT", 0):
+            self.ceo("check", "g1")
+            self.ceo("finish", code=1)
+        self.assertEqual(self.state()["status"], "active")
 
     def test_a_rejected_blocker_keeps_the_run_open_until_a_review_agrees(self):
         os.environ["FAKE_CODEX"] = "reject,approve"

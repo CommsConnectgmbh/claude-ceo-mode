@@ -75,8 +75,12 @@ def call(run_id, provider, job, prompt, config):
             with core.edit(run_id) as st:
                 if provider not in allowed_providers(st, [provider]):
                     return None, "not started, this run is Claude only"
-                if job == "work" and (st["status"] != "active" or core.withdrawn(st)):
-                    return None, "not started, " + (core.withdrawn(st) or "run is " + st["status"])
+                if job == "work" and core.withdrawn(st):
+                    return None, "not started, " + core.withdrawn(st)
+                if st["status"] != "active" and (job == "work" or st["status"] != "stalled"):
+                    return None, "not started, run is " + st["status"]
+                if core.run_for_session(st["session"]) != run_id:
+                    return None, "not started, the session works on another run now"
                 proc = subprocess.Popen(argv, cwd=st["cwd"], stdin=stdin, stdout=out, stderr=err,
                                         env=core.clean_env(st), start_new_session=os.name != "nt")
                 if job == "work":
@@ -238,7 +242,7 @@ Finish with exactly one JSON object and nothing after it:
 """
 
 
-def review_prompt(st, ev, nonce, config):
+def review_material(st, ev, config):
     earlier = [{k: r.get(k) for k in ("at", "provider", "verdict", "findings")} for r in st["reviews"][-3:]]
     material = [
         "# TASK (verbatim)", st["task"]] + ["# ADDED LATER BY THE USER\n" + a["text"] for a in st["amendments"]] + [
@@ -250,7 +254,7 @@ def review_prompt(st, ev, nonce, config):
     if st.get("dirty_at_start"):
         material.append("Note: uncommitted changes already existed when the run started; the diff contains them too.")
     material += ["# CHANGES SINCE THE START", work_diff(st, config["review"]["max_diff_chars"])]
-    return REVIEW_PROMPT % {"nonce": nonce, "material": "\n".join(material)}
+    return "\n".join(material)
 
 
 # --- review ----------------------------------------------------------------
@@ -309,7 +313,8 @@ def review(run_id, config, log=lambda text: None):
         if ev["review"] and not ev["approved"]:
             raise core.CeoError("nothing changed since the last rejection; fix the findings or record with "
                                 "'decide' why they are wrong")
-        tried, problems = [], []
+        # Collected once: if a reviewer fails, the next one must not get what happened in the folder since then.
+        material, tried, problems = review_material(st, ev, config), [], []
         while True:
             # Read again for every provider: the run may have become Claude only in the meantime.
             provider = next((p for p in review_order(core.load(run_id), config) if p not in tried), None)
@@ -318,7 +323,7 @@ def review(run_id, config, log=lambda text: None):
             tried.append(provider)
             log("asking %s for a review" % provider)
             nonce = secrets.token_hex(8)
-            text, problem = call(run_id, provider, "review", review_prompt(st, ev, nonce, config), config)
+            text, problem = call(run_id, provider, "review", REVIEW_PROMPT % {"nonce": nonce, "material": material}, config)
             answer = find_json(text, "review_id", nonce) if text else None
             if not problem:
                 wrong = malformed(answer) if answer else None
@@ -391,8 +396,6 @@ def handoff(run_id, provider, config):
     """Let another provider work on the run. Returns a problem or None. Judging happens afterwards."""
     key = core.signing_key()
     st = core.load(run_id)
-    if provider not in allowed_providers(st, [provider]):
-        raise core.CeoError("this run is Claude only")
     nonce = secrets.token_hex(8)
     prompt = HANDOFF_PROMPT % {"nonce": nonce, "brief": brief(st, core.evaluate(st, key))}
     begun = time.monotonic()

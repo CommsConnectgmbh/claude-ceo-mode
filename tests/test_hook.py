@@ -140,6 +140,19 @@ class Stop(Case):
         self.assertIn("Do not wait", out[0]["reason"])
         self.assertEqual(self.state()["status"], "stalled")
 
+    def test_stopping_again_does_not_extend_the_wait(self):
+        self.config(max_background_wait_seconds=600)
+        self.start()
+        self.gate()
+        self.fire(background_tasks=[TASK])
+        for _ in range(2):
+            self.clock += 250
+            self.assertNotIn("decision", self.fire(background_tasks=[TASK]))
+        self.clock += 101  # 601 seconds since the task was first seen
+        out = [self.fire(background_tasks=[TASK]) for _ in range(5)]
+        self.assertEqual([r.get("decision") for r in out], ["block"] * 4 + [None])
+        self.assertEqual(self.state()["status"], "stalled")
+
     def test_new_work_beside_an_old_server_may_be_awaited(self):
         self.config(max_background_wait_seconds=600)
         self.start()
@@ -281,6 +294,20 @@ class Command(Case):
         self.type("--no-handoff second")
         st = self.state()
         self.assertEqual((st["task"], st["amendments"][0]["text"], st["no_handoff"]), ("first", "second", True))
+
+    def test_a_busy_run_is_never_replaced_by_a_new_one(self):
+        self.type("--no-handoff first")
+        run_id, real = core.run_for_session(self.session), core.lock
+        with real(os.path.join(core.run_dir(run_id), "state.lock")), \
+                mock.patch.object(core, "lock", lambda path, timeout=10: real(path, 0)):
+            out = self.type("confidential addition")
+        self.assertEqual((core.list_runs(), core.run_for_session(self.session)), ([run_id], run_id))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("nothing was started or added", out["reason"])
+        self.assertIn("try again", out["reason"])
+        self.type("confidential addition")
+        st = self.state()
+        self.assertEqual((len(st["amendments"]), st["no_handoff"]), (1, True))
 
     def test_empty_and_foreign_commands(self):
         self.assertIn("usage", self.type("")["reason"])

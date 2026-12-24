@@ -104,8 +104,7 @@ class Review(Case):
         self.ceo("no-handoff")
         self.assertIn("APPROVE by claude", self.ceo("review"))
         self.assertEqual(self.calls("codex") + self.calls("gemini"), [])
-        with self.assertRaises(core.CeoError):
-            agents.handoff(self.run_id, "codex", core.load_config())
+        self.assertIn("Claude only", agents.handoff(self.run_id, "codex", core.load_config()))
         self.assertEqual(self.calls("codex"), [])
 
     def test_manual_gate_needs_explicit_confirmation(self):
@@ -161,12 +160,13 @@ class Policy(Case):
         self.assertEqual((len(self.calls("codex")), self.calls("gemini")), (1, []))
 
     def test_policy_is_checked_again_at_the_start_of_the_process(self):
-        prompt = agents.review_prompt
+        order = agents.review_order
 
         def late(*args):
+            wanted = order(*args)
             self.ceo("no-handoff")
-            return prompt(*args)
-        with mock.patch.object(agents, "review_prompt", late):
+            return wanted
+        with mock.patch.object(agents, "review_order", late):
             self.assertIn("APPROVE by claude", self.ceo("review"))
         self.assertEqual(self.calls("codex") + self.calls("gemini"), [])
 
@@ -177,27 +177,88 @@ class Policy(Case):
         self.assertTrue(self.state()["no_handoff"])
 
 
+class Successor(Case):
+    """What happens in the folder after a review has begun is not sent to its remaining reviewers."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_id = self.start()
+        self.gate()
+        self.write("done.txt")
+
+    def review(self, action):
+        """Review with a first provider that gives no verdict; action happens before the next one is asked."""
+        os.environ["FAKE_CODEX"] = "garbage"
+        real, todo = agents.find_json, [action]
+
+        def find_json(*args):
+            if todo:
+                todo.pop()()
+            return real(*args)
+        with mock.patch.object(agents, "find_json", find_json):
+            out = self.ceo("review", "--run", self.run_id, code=2)
+        self.assertEqual(len(self.calls("codex")), 1)
+        return out
+
+    def successor(self):
+        self.start("--no-handoff", task="confidential")
+        self.assertNotEqual(core.run_for_session(self.session), self.run_id)
+        self.write("done.txt", "CONFIDENTIAL")
+
+    def test_a_stopped_run_asks_nobody_else(self):
+        out = self.review(lambda: (self.ceo("stop"), self.successor()))
+        self.assertEqual(self.calls("gemini") + self.calls("claude"), [])
+        self.assertIn("run is stopped", out)
+
+    def test_a_replaced_run_asks_nobody_else(self):
+        with core.edit(self.run_id) as st:
+            core.stall(st, "test")
+        out = self.review(self.successor)
+        self.assertEqual(self.calls("gemini") + self.calls("claude"), [])
+        self.assertIn("another run", out)
+
+    def test_every_reviewer_gets_the_same_material(self):
+        self.write("base.txt", "BEFORE")
+        self.git("init", "-q")
+        self.assertIn("void", self.review(lambda: self.write("base.txt", "AFTERWARDS")))
+        self.assertIn("BEFORE", self.prompt("gemini"))
+        self.assertNotIn("AFTERWARDS", self.prompt("gemini"))
+
+
 class Verdicts(Case):
     def setUp(self):
         super().setUp()
         self.run_id = self.start()
 
-    def test_new_check_output_needs_a_new_review(self):
+    def test_any_new_check_output_needs_a_new_review(self):
         os.environ["OUTSIDE"] = os.path.join(self.tmp, "outside")
-        with open(os.environ["OUTSIDE"], "w") as fh:
-            fh.write("3 passed in 0.12s")
         self.gate(check='cat "$OUTSIDE"')
+        for number, text in enumerate(("SLA: 10s", "SLA: 90s"), 1):
+            with open(os.environ["OUTSIDE"], "w") as fh:
+                fh.write(text)
+            self.ceo("review")
+            self.assertIn(text, self.prompt("codex", number))
+        self.assertIn("DONE", self.ceo("finish"))
+
+    def test_output_that_always_differs_does_not_loop(self):
+        self.config(review={"max_reviews": 3})
+        with open(os.path.join(self.tmp, "n"), "w") as fh:
+            fh.write("0")
+        self.gate(check="n=$(cat ../n); echo $((n+1)) > ../n; echo took ${n}s")
+        stops = 0
+        while self.state()["status"] == "active" and stops < 30:
+            self.ceo("review", code=0 if stops < 3 else 2)
+            self.ceo("check")  # voids the approval
+            self.fire()
+            stops += 1
+        self.assertEqual((self.state()["status"], len(self.calls("codex"))), ("stalled", 3))
+
+    def test_the_stop_hook_runs_no_check_again(self):
+        self.gate(check="echo x >> ../runs; wc -l < ../runs")
         self.ceo("review")
-        with open(os.environ["OUTSIDE"], "w") as fh:
-            fh.write("3 passed in 4.56s")
-        self.ceo("review")
-        self.assertEqual(len(self.calls("codex")), 1)  # only the duration differs
-        with open(os.environ["OUTSIDE"], "w") as fh:
-            fh.write("1 passed, 2 skipped in 0.12s")
-        self.ceo("check")
-        self.assertIn("VOID", self.ceo("status"))
-        self.ceo("review")
-        self.assertIn("2 skipped", self.prompt("codex", 2))
+        self.assertIn("DONE", self.fire()["systemMessage"])
+        with open(os.path.join(self.tmp, "runs")) as fh:
+            self.assertEqual(len(fh.readlines()), 1)
 
     def test_approval_without_the_manual_confirmation_is_asked_again(self):
         self.ceo("gate", "add", "--outcome", "looks right", "--manual", "--reason", "visual")

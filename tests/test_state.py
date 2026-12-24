@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import unittest
+from unittest import mock
 
 from helpers import SCRIPTS, Case, core, mode
 
@@ -56,6 +57,27 @@ class Runs(Case):
         self.assertIn("keeping it", self.ceo("start", "--cwd", self.project, "easier task"))
         self.assertEqual(core.run_for_session(self.session), first)
         self.assertEqual(self.state()["task"], "Build the thing")
+
+    def test_a_crash_while_starting_leaves_no_active_run_without_its_session(self):
+        class Crash(BaseException):
+            pass
+        real = core.write_atomic
+        for survived in (0, 1):
+            with self.subTest(survived):
+                writes = []
+
+                def write(path, data):
+                    writes.append(path)
+                    if len(writes) > survived:
+                        raise Crash
+                    real(path, data)
+                with mock.patch.object(core, "write_atomic", write), self.assertRaises(Crash):
+                    self.start()
+                for run_id in core.list_runs():
+                    if os.path.exists(core.state_path(run_id)):
+                        self.assertEqual(core.run_for_session(self.session), run_id)
+        self.start()
+        self.assertEqual(self.state()["status"], "active")
 
     def test_session_is_required(self):
         self.assertIn("no session id", self.ceo("start", "task", "--session", "", code=2))

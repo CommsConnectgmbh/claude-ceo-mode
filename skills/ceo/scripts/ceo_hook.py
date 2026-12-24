@@ -240,7 +240,7 @@ def on_command(payload):
             return context("CEO run %s was already active. The new text was added to its task; it does not replace it. "
                            "Add or adjust gates accordingly." % st["id"])
     except core.CeoError as exc:
-        return answer("run not started: %s" % exc)
+        return answer("nothing was started or added: %s" % exc)
     return context("CEO run %s was created by the hook with the user's exact words. Do not call 'start'. Status: %s."
                    % (st["id"], st["status"]))
 
