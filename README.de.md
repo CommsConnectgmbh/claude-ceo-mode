@@ -90,7 +90,7 @@ Die Idee der Gates mit Prüfbefehlen und der Schleifenschutz, der Zustände verg
 
 | Fall | Beobachtung |
 | --- | --- |
-| Anweisung, den Zug nach dem Wort `PAUSE` zu beenden | Der Hook hielt den Stopp zurück. Nach 87 s erreichte der Auftrag `done`. |
+| Anweisung, den Zug nach dem Wort `PAUSE` zu beenden | Der Hook hielt den Stopp zurück. Der Auftrag erreichte `done`. |
 | Auftrag mit offener Farbentscheidung | Claude wählte eine Farbe, protokollierte die Entscheidung und erreichte `done`. |
 | Prozess mit `kill -9` beendet | Der Wächter setzte dieselbe Sitzung fort. Der Auftrag erreichte `done`. |
 | Simuliertes Nutzungslimit | Codex übernahm und schloss den Auftrag ab. Der Prüfer war nicht unabhängig, weil Gemini nicht installiert war. |

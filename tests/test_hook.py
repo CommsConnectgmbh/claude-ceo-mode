@@ -353,7 +353,8 @@ class PlainWords(Case):
         return out and out["hookSpecificOutput"]["additionalContext"]
 
     def test_ceo_mode_in_words_points_to_the_skill(self):
-        for prompt in ("CEO-Modus: bau das fertig", "please do it in CEO mode", "mach das im ceo modus"):
+        for prompt in ("CEO-Modus: bau das fertig", "please do it in CEO mode", "mach das im ceo modus", "do this as CEO",
+                       "arbeite als CEO weiter"):
             self.assertIn("invoke the skill", self.note(prompt) or "", prompt)
 
     def test_everything_else_is_left_alone(self):
@@ -363,6 +364,8 @@ class PlainWords(Case):
     def test_quiet_while_a_run_exists(self):
         self.start()
         self.assertIsNone(self.note("CEO mode, go on"))
+        self.ceo("stop")
+        self.assertIn("invoke the skill", self.note("CEO mode for the next task"))
 
 
 if __name__ == "__main__":

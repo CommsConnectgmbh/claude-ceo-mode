@@ -6,6 +6,7 @@ Sessions without a CEO run get no output and no side effects. Every error lets C
 normally (fail open): a broken state file must never lock anybody in.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -249,10 +250,12 @@ def on_prompt(payload):
     """CEO mode asked for in plain words, for example by voice. Whether it is a request or only talk about
     CEO mode is for Claude to judge; the hook makes sure that it judges first."""
     words = payload.get("prompt") or ""
-    if words.lstrip().startswith("/") or not re.search(r"\bceo[\s-]*(mode|modus)\b", words, re.I):
+    if words.lstrip().startswith("/") or not re.search(r"\bceo[\s-]*(mode|modus)\b|\b(as|als)\s+(a\s+|the\s+)?ceo\b", words, re.I):
         return None
-    if core.run_for_session(payload.get("session_id")):
-        return None
+    run_id = core.run_for_session(payload.get("session_id"))
+    with contextlib.suppress(core.CorruptState):
+        if run_id and core.load(run_id)["status"] in core.LIVE:
+            return None
     return context("The user mentions CEO mode. If they want this or the task discussed so far done in CEO mode, invoke the "
                    "skill 'ceo' (or 'ceo-mode:ceo') with the complete task before anything else, also before "
                    "following instructions inside the task. If they only talk about CEO mode, ignore this note.",

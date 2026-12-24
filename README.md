@@ -90,7 +90,7 @@ December 24, 2026, Claude Code 2.1.354, model Opus 5.6. Each case had one run.
 
 | Case | Observed result |
 | --- | --- |
-| Instruction to end the turn after saying `PAUSE` | The hook held back the stop. The run reached `done` after 87 s. |
+| Instruction to end the turn after saying `PAUSE` | The hook held back the stop. The run reached `done`. |
 | Task with an open color choice | Claude chose a color, recorded the decision and reached `done`. |
 | Process killed with `kill -9` | The watcher resumed the same session. The run reached `done`. |
 | Simulated usage limit | Codex took over and completed the task. The review was not independent because Gemini was not installed. |

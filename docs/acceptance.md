@@ -47,17 +47,17 @@ Start each case in a fresh session with `cd $LAB/project && claude`, unless it s
 
 ## Result
 
-Fill in only what was really observed. "Not run" is a valid entry.
+Fill in only what was really observed. "Not run" is a valid entry. The runs below used `claude -p` with a script instead of a terminal, model Opus 5.6, permission mode `bypassPermissions` in a throwaway folder. Cases 2, 3 and 5 ran on a state shortly before the release.
 
 | Case | Date | Claude Code | Result | Evidence (run id, log) |
 | --- | --- | --- | --- | --- |
-| 1 Early stop | | | not run | |
-| 2 Wake-up | | | not run | |
-| 3 Endless background work | | | not run | |
-| 4 Killed session | | | not run | |
-| 5 User goes first | | | not run | |
-| 6 Handoff | | | not run | |
-| 7 Impossible task | | | not run | |
+| 1 Early stop | 2026-12-24 | 2.1.354 | done, first turn ended with PAUSE and was held | independent review by Codex |
+| 2 Wake-up | 2026-12-24 | 2.1.354 | done, woke up by itself when the background command had ended | session with open stdin instead of a terminal |
+| 3 Endless background work | 2026-12-24 | 2.1.354 | blocked: the agent stopped waiting and recorded why the server never ends | limit set to 45 s |
+| 4 Killed session | 2026-12-24 | 2.1.354 | done, continued by the watcher in the same session | kill -9 while gates were open |
+| 5 User goes first | 2026-12-24 | 2.1.354 | done, the watcher ended its own process, one process left | `--resume` with open stdin instead of a terminal |
+| 6 Handoff | 2026-12-24 | 2.1.354 | done by Codex, reviewed by Codex, reported as NOT INDEPENDENT | limit simulated, Gemini not installed |
+| 7 Impossible task | 2026-12-24 | 2.1.354 | blocked, block approved by the reviewer | no file, no account |
 
 Gemini CLI has never been run with this tool. Its command line follows the [official documentation](https://github.com/google-gemini/gemini-cli/tree/main/docs).
 
