@@ -55,6 +55,8 @@ Use the full path to `python3`, and set a `PATH` that contains `claude` (and `co
 </dict></plist>
 ```
 
+macOS protects external volumes and folders such as Desktop and Documents from background services. If a project is in such a place, the continuation fails and `~/.claude/ceo/runs/ID/logs/*.err` says "Can't read the current directory (EPERM)". Then start the watcher from a terminal, or let the service start through a program that has Full Disk Access in System Settings. Test it once with a real run in that folder.
+
 **Linux**, `~/.config/systemd/user/ceo-mode-watch.service`, then `systemctl --user enable --now ceo-mode-watch`:
 
 ```ini
