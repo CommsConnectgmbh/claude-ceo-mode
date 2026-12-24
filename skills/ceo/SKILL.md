@@ -34,6 +34,7 @@ Before you change anything, turn the task into gates: every promised outcome get
 `ceo gate add --outcome "<what will be true>" --check '<command that exits 0 only then>'`
 
 - The check must fail without the work. Run `ceo check` once at the beginning and see it fail.
+- Keep the command plain, one `gate add` per call. Put longer checks into a test file or script of the project: permission rules often refuse commands with `$(...)` or nested quotes.
 - Cover the whole task, including the parts that are inconvenient.
 - No command possible (appearance, wording): `ceo gate add --outcome "..." --manual --reason "<why>"`. The reviewer has to confirm it.
 - `ceo gate change` and `ceo gate remove` need `--reason` and stay visible to the reviewer.

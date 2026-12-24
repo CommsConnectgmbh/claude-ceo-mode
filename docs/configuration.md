@@ -64,6 +64,8 @@ A `claude -p` session cannot ask you. What your settings do not allow is denied.
 
 `gate add` is missing on purpose: it introduces the shell commands that `check` runs later. Allowing it amounts to allowing any command.
 
+Claude Code asks again for commands it cannot analyse, for example a check with `$(...)`, even if a rule matches. In an unattended session such a `gate add` is denied. The skill therefore tells Claude to keep checks plain and to put longer ones into a file.
+
 A continued session does not inherit the permission mode of the earlier one. Set it yourself if you want one, for example by adding `"--permission-mode", "acceptEdits"` to `commands.claude_resume`.
 
 ## Claude Code's own cap

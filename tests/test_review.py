@@ -118,6 +118,13 @@ class Review(Case):
         self.ceo("review")
         self.assertIn("DONE", self.ceo("finish"))
 
+    def test_a_blocked_manual_gate_cannot_be_confirmed(self):
+        self.ceo("gate", "add", "--outcome", "uploaded", "--manual", "--reason", "outside")
+        self.ceo("block", "g2", "--reason", "no account", "--needs", "login")
+        os.environ["FAKE_CODEX"] = "confirm"
+        self.assertNotIn("confirmed", self.ceo("review"))
+        self.assertEqual(self.state()["reviews"][-1]["manual_confirmed"], [])
+
     def test_review_limit(self):
         self.config(review={"max_reviews": 1})
         self.ceo("review")

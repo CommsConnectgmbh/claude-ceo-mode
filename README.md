@@ -23,7 +23,7 @@ cd claude-ceo-mode
 ./install.sh
 ```
 
-Or as a plugin; the command is then `/ceo-mode:ceo`:
+Or as a plugin; the full command is then `/ceo-mode:ceo`, and `/ceo` works as long as no other skill has that name:
 
 ```text
 /plugin marketplace add CommsConnectgmbh/claude-ceo-mode
@@ -44,7 +44,7 @@ Use one of the two, otherwise every hook runs twice. `./uninstall.sh` removes ev
 | `/ceo stop` | End the run. Only you can do this, not Claude |
 | `/ceo resume` | Reactivate a stalled, stopped or blocked run |
 
-Typing `/ceo <more>` during a run adds to its task.
+Typing `/ceo <more>` during a run adds to its task. Esc interrupts Claude as usual, but the run stays active. Asking Claude in plain words to stop does not end it either; `/ceo stop` does.
 
 A run ends in one of four ways, and only the first is called finished:
 
@@ -93,7 +93,7 @@ A run ends in one of four ways, and only the first is called finished:
 python3 -m unittest discover -s tests
 ```
 
-The tests use a throwaway home directory and stand-ins for `claude`, `codex` and `gemini`. They need no network and no account.
+The tests use a throwaway home directory and stand-ins for `claude`, `codex` and `gemini`. They need no network and no account. Faster, three modules at a time: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
 
 ## License
 

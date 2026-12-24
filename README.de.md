@@ -23,7 +23,7 @@ cd claude-ceo-mode
 ./install.sh
 ```
 
-Oder als Plugin, der Befehl heißt dann `/ceo-mode:ceo`:
+Oder als Plugin. Der volle Befehl heißt dann `/ceo-mode:ceo`, und `/ceo` geht, solange kein anderer Skill so heißt:
 
 ```text
 /plugin marketplace add CommsConnectgmbh/claude-ceo-mode
@@ -44,7 +44,7 @@ Nutze nur einen der beiden Wege, sonst läuft jeder Hook doppelt. `./uninstall.s
 | `/ceo stop` | Auftrag beenden. Das kannst nur du, nicht Claude |
 | `/ceo resume` | Festgefahrenen, gestoppten oder blockierten Auftrag wieder aufnehmen |
 
-`/ceo <mehr>` während eines Auftrags ergänzt ihn.
+`/ceo <mehr>` während eines Auftrags ergänzt ihn. Esc unterbricht Claude wie gewohnt, der Auftrag bleibt aber aktiv. Auch die Bitte an Claude, aufzuhören, beendet ihn nicht. Das macht nur `/ceo stop`.
 
 Ein Auftrag endet auf eine von vier Arten, und nur die erste heißt fertig:
 
@@ -93,7 +93,7 @@ Ein Auftrag endet auf eine von vier Arten, und nur die erste heißt fertig:
 python3 -m unittest discover -s tests
 ```
 
-Die Tests nutzen einen Wegwerfordner als Home und Attrappen für `claude`, `codex` und `gemini`. Sie brauchen weder Netz noch Konto.
+Die Tests nutzen einen Wegwerfordner als Home und Attrappen für `claude`, `codex` und `gemini`. Sie brauchen weder Netz noch Konto. Schneller mit drei Modulen gleichzeitig: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
 
 ## Lizenz
 
