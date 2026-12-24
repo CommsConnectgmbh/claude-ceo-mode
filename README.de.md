@@ -37,11 +37,13 @@ cd claude-ceo-mode
 | `/ceo stop` | Stoppt den Auftrag auf deinen Wunsch. |
 | `/ceo resume` | Nimmt einen festgefahrenen, gestoppten oder blockierten Auftrag wieder auf. |
 
+Du kannst den CEO-Modus auch in Worten verlangen, etwa mit „mach das im CEO-Modus“ oder „arbeite als CEO“. Ein Hook prüft jede Eingabe auf dem eigenen Rechner auf solche Formulierungen und weist Claude auf den Skill hin. Ob du es so gemeint hast, entscheidet Claude, und den Auftrag übernimmt es aus dem Gespräch. Einen ungewollten Lauf beendest du mit `/ceo stop`.
+
 Mit `/ceo <mehr>` ergänzt du einen laufenden Auftrag. Esc unterbricht Claudes Zug und lässt den Auftrag aktiv. Mit `/ceo stop` stoppst du den Auftrag selbst.
 
 ## So funktioniert es
 
-1. Das Werkzeug speichert deinen Auftrag im Wortlaut, an die Sitzung gebunden, standardmäßig unter `~/.claude/ceo`.
+1. Das Werkzeug speichert deinen Auftrag bei `/ceo` im Wortlaut, an die Sitzung gebunden, standardmäßig unter `~/.claude/ceo`.
 2. Claude legt vor den Änderungen für jedes geforderte Ergebnis ein Abnahmekriterium an, ein sogenanntes Gate. Ein Gate verbindet das Ergebnis mit einem Check, etwa `--outcome "Import verträgt leere Dateien" --check "pytest tests/test_import.py -k empty"`. Claude führt den Check zuerst aus und prüft, ob er fehlschlägt. Was sich mit keinem Befehl messen lässt, hält Claude als manuelles Gate für den Prüfer fest.
 3. Wenn Claude den Zug beenden will, kann der Stop-Hook die offenen Punkte an die Sitzung zurückgeben. Läuft eine Hintergrundaufgabe, darf die Sitzung warten. Für dieselbe Hintergrundaufgabe beträgt die Wartefrist standardmäßig eine Stunde (`max_background_wait_seconds`).
 4. `ceo.py review` führt die anwendbaren Prüfbefehle erneut aus. Der Prüfer sieht den Auftrag, das Arbeitsverzeichnis, den Diff, die Prüfausgaben, Änderungen an Gates und die Entscheidungen. Das Urteil gilt für den erfassten Auftrags- und Arbeitsstand. Ändert sich dieser Stand, ist eine neue Prüfung nötig.

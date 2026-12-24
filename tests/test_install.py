@@ -81,6 +81,21 @@ class Install(Case):
         self.run_script("uninstall.sh")
         self.assertEqual(self.raw(), json.dumps(FOREIGN))
 
+    def test_upgrade_replaces_the_form_without_the_guard(self):
+        self.put(json.dumps(FOREIGN))
+        self.run_script("install.sh")
+        new = json.loads(self.raw())
+        old = json.loads(self.raw())
+        for groups in old["hooks"].values():
+            for hook in (h for g in groups for h in g["hooks"]):
+                hook["command"] = hook["command"].split(" || exit 0; ")[-1]
+        self.assertNotEqual(old, new)
+        self.put(json.dumps(old))
+        self.run_script("install.sh")
+        self.assertEqual(json.loads(self.raw()), new)
+        self.run_script("uninstall.sh")
+        self.assertEqual(json.loads(self.raw()), FOREIGN)
+
     def test_changes_made_after_the_installation_survive(self):
         self.put(json.dumps(FOREIGN))
         self.run_script("install.sh")

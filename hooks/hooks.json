@@ -5,21 +5,21 @@
       {
         "matcher": "^(ceo|ceo-mode:ceo)$",
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
         ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
         ]
       }
     ],
@@ -27,22 +27,22 @@
       {
         "matcher": "AskUserQuestion",
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 120 },
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" wake", "timeout": 86400, "asyncRewake": true }
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 120 },
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" wake", "timeout": 86400, "asyncRewake": true }
         ]
       }
     ],
     "StopFailure": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+          { "type": "command", "command": "test -r \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\" || exit 0; python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
         ]
       }
     ]

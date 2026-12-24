@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 1.0.0 (2026-12-24)
 
 First version: `/ceo` skill, `ceo.py`, hooks for Stop, StopFailure, PreToolUse, SessionStart, UserPromptExpansion and UserPromptSubmit,
 review by Codex, Gemini or a fresh Claude process, watcher with continuation and handoff, installer, plugin manifest.

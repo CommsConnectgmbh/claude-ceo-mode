@@ -37,11 +37,13 @@ cd claude-ceo-mode
 | `/ceo stop` | Stops the run at your request. |
 | `/ceo resume` | Reactivates a stalled, stopped or blocked run. |
 
-During a run, `/ceo <more>` adds to the task. Esc interrupts Claude's turn and leaves the run active. Use `/ceo stop` to stop the run itself.
+During a run, You can also ask in words, for example "do this in CEO mode" or "work on this as CEO". A hook looks at each prompt for such wording, without sending it anywhere, and points Claude to the skill. Claude decides whether you meant it and takes the task from the conversation. If a run started that you did not want, `/ceo stop` ends it.
+
+`/ceo <more>` adds to the task. Esc interrupts Claude's turn and leaves the run active. Use `/ceo stop` to stop the run itself.
 
 ## How it works
 
-1. The tool stores your request as written, tied to the session, under `~/.claude/ceo` by default.
+1. With `/ceo`, the tool stores your request as written, tied to the session, under `~/.claude/ceo` by default.
 2. Before editing, Claude defines a gate for each outcome. A gate pairs the outcome with a check, for example `--outcome "import handles empty files" --check "pytest tests/test_import.py -k empty"`. Claude first runs the check to see it fail. For outcomes that a command cannot measure, it records a manual gate for the reviewer.
 3. When Claude tries to end its turn, the Stop hook can return outstanding work to the session. If a background task is running, the hook can let the session wait. The default wait limit for the same background task is one hour (`max_background_wait_seconds`).
 4. `ceo.py review` reruns the applicable command checks and asks the reviewer to assess the task, diff, check results, changes to gates and decisions. The verdict applies to the recorded task and work state. Changes to that state require another review.

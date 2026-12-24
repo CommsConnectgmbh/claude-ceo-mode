@@ -4,6 +4,7 @@ import ast
 import json
 import os
 import re
+import subprocess
 import unittest
 
 from helpers import REPO, SCRIPTS
@@ -54,6 +55,23 @@ class Repo(unittest.TestCase):
         for key, value in ceo_core.DEFAULTS.items():
             for name in ([key + "." + k for k in value] if isinstance(value, dict) else [key]):
                 self.assertIn("`%s`" % name, text)
+
+    def test_missing_script_never_blocks_a_prompt(self):
+        # python3 ends with 2 for a missing file, and 2 blocks a prompt
+        for groups in json.loads(read("hooks", "hooks.json"))["hooks"].values():
+            for hook in (h for g in groups for h in g["hooks"]):
+                done = subprocess.run(hook["command"], shell=True, env=dict(os.environ, CLAUDE_PLUGIN_ROOT="/nonexistent"),
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual((done.returncode, done.stdout), (0, b""))
+
+    def test_skill_never_puts_the_task_on_a_command_line(self):
+        skill = read("skills", "ceo", "SKILL.md")
+        self.assertNotIn('ceo start "', skill)
+        self.assertIn("ceo start --task-file", skill)
+
+    def test_start_in_words_is_documented(self):
+        self.assertIn("CEO mode", read("README.md").split("## Usage")[1])
+        self.assertIn("CEO-Modus auch in Worten", read("README.de.md"))
 
     def test_documented_commands_match_the_defaults(self):
         import ceo_core

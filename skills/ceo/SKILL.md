@@ -18,7 +18,7 @@ A hook normally creates the run before you read this and says so in the context.
 
 - Request is `status`: run `ceo status`, show the output, end.
 - Request is `stop` or `resume`: only the user can do that. Tell them the hooks are not active and give them the command for their own terminal: `ceo.py stop --run ID` (ID from `ceo status`). End.
-- Otherwise create it: `ceo start "<task, word for word>"`. This is the normal way if the user asked for CEO mode in words; take the task from the conversation, complete and unabridged. Add `--plan` if the request begins with `plan`, `--no-handoff` if the user says so or the task is confidential.
+- Otherwise create it. Write the task word for word into a new temporary file outside of the project with the Write tool, run `ceo start --task-file <file>`, then delete the file. Never put the task text on a command line: the shell would execute backticks and `$(...)` in it. This is the normal way if the user asked for CEO mode in words; take the task from the conversation, complete and unabridged. Add `--plan` if the request begins with `plan`, `--no-handoff` if the user says so or the task is confidential.
 
 If the user calls the task confidential at any point, run `ceo no-handoff` before the first review. Reviews otherwise go to another provider.
 

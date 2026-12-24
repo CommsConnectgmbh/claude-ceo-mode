@@ -104,8 +104,9 @@ def our_hooks(target):
 def is_ours(hook, target):
     """Exactly a command we install. A wrapper somebody built around our script is theirs.
     If a command in hooks.json ever changes, the old form has to be added here for upgrades."""
-    return isinstance(hook, dict) and hook.get("type") == "command" and hook.get("command") in {
-        h["command"] for groups in our_hooks(target).values() for g in groups for h in g["hooks"]}
+    now = {h["command"] for groups in our_hooks(target).values() for g in groups for h in g["hooks"]}
+    before = {command.split(" || exit 0; ", 1)[-1] for command in now}  # without the guard for a missing script
+    return isinstance(hook, dict) and hook.get("type") == "command" and hook.get("command") in now | before
 
 
 def without_ours(data, target, had):
