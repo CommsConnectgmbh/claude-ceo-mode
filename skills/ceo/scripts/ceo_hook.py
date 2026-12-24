@@ -246,11 +246,19 @@ def on_command(payload):
                    % (st["id"], st["status"]))
 
 
+# "CEO mode" by name, or a request to work "as CEO". Other mentions of a CEO ("such as CEO and CFO") do not count.
+CEO_WORDS = re.compile(
+    r"\bceo[\s-]*(mode|modus)\b"
+    r"|\b(do|work|act|handle|continue|finish|build|mach\w*|arbeite\w*|erledige?|bearbeite|übernimm|agiere)\b"
+    r"[^.!?\n]{0,80}(?<!\bsuch )(?<!\bwell )(?<!\bsoon )\b(as|als)\s+ceo\b(?!\s+(of|and|von|der|bei)\b)", re.I)
+SLASH_COMMAND = re.compile(r"\s*/[\w:-]+(\s|$)")
+
+
 def on_prompt(payload):
     """CEO mode asked for in plain words, for example by voice. Whether it is a request or only talk about
     CEO mode is for Claude to judge; the hook makes sure that it judges first."""
     words = payload.get("prompt") or ""
-    if words.lstrip().startswith("/") or not re.search(r"\bceo[\s-]*(mode|modus)\b|\b(as|als)\s+(a\s+|the\s+)?ceo\b", words, re.I):
+    if SLASH_COMMAND.match(words) or not CEO_WORDS.search(words):
         return None
     run_id = core.run_for_session(payload.get("session_id"))
     with contextlib.suppress(core.CorruptState):

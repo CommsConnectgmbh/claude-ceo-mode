@@ -354,11 +354,16 @@ class PlainWords(Case):
 
     def test_ceo_mode_in_words_points_to_the_skill(self):
         for prompt in ("CEO-Modus: bau das fertig", "please do it in CEO mode", "mach das im ceo modus", "do this as CEO",
-                       "arbeite als CEO weiter"):
+                       "arbeite als CEO weiter", "/Users/x/project/app.py crashes, fix it in CEO mode",
+                       "/tmp/spec.md bitte im CEO-Modus umsetzen", "Mach die Webseite fertig, als CEO"):
             self.assertIn("invoke the skill", self.note(prompt) or "", prompt)
 
     def test_everything_else_is_left_alone(self):
-        for prompt in ("/ceo build it", "ask the CEO", "videomode", ""):
+        for prompt in ("/ceo build it", "/ceo-mode:ceo build in CEO mode", "/compact CEO mode", "ask the CEO",
+                       "videomode", "", "such as CEO and CFO", "Send the figures to Anna as well as the CEO",
+                       "Tell me as soon as the CEO replies", "Write the letter as the CEO would sign it",
+                       "She was appointed as CEO of Acme last year", "Er wurde 2019 als CEO bestellt",
+                       "What does Anna do as CEO of Acme?", "build a page for roles such as CEO"):
             self.assertIsNone(self.note(prompt), prompt)
 
     def test_quiet_while_a_run_exists(self):
