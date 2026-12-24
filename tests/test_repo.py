@@ -69,6 +69,11 @@ class Repo(unittest.TestCase):
         self.assertNotIn('ceo start "', skill)
         self.assertIn("ceo start --task-file", skill)
 
+    def test_skill_shows_free_text_in_single_quotes_only(self):
+        commands = re.findall(r"`(ceo [^`\n]*)`", read("skills", "ceo", "SKILL.md"))
+        self.assertGreater(len(commands), 10)
+        self.assertEqual([c for c in commands if '"' in c], [])
+
     def test_start_in_words_is_documented(self):
         self.assertIn("CEO mode", read("README.md").split("## Usage")[1])
         self.assertIn("CEO-Modus auch in Worten", read("README.de.md"))

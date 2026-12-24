@@ -12,6 +12,8 @@ Request: $ARGUMENTS
 
 Run every command below as `python3 "${CLAUDE_SKILL_DIR}/scripts/ceo.py" <command> --session ${CLAUDE_SESSION_ID}`, written out literally, without shell variables. Shown here as `ceo <command>`.
 
+Put free text (outcomes, reasons, decisions, needs) in single quotes only, never in double quotes, where the shell would execute backticks and `$(...)`. Write an apostrophe inside as `'\''`, or avoid it.
+
 ## 1. Start
 
 A hook normally creates the run before you read this and says so in the context. If there is no such note:
@@ -30,21 +32,21 @@ Look at the project first. Then ask everything that really changes the result in
 
 Before you change anything, turn the task into gates: every promised outcome gets one.
 
-`ceo gate add --outcome "<what will be true>" --check '<command that exits 0 only then>'`
+`ceo gate add --outcome '<what will be true>' --check '<command that exits 0 only then>'`
 
 - The check must fail without the work. Run `ceo check` once at the beginning and see it fail.
 - Keep the command plain, one `gate add` per call. Put longer checks into a test file or script of the project: permission rules often refuse commands with `$(...)` or nested quotes.
 - A check must not change files on every run (timestamps, growing logs). Let it write to a path that git ignores or outside of the project. Otherwise no review is possible.
 - Cover the whole task, including the parts that are inconvenient.
-- No command possible (appearance, wording): `ceo gate add --outcome "..." --manual --reason "<why>"`. The reviewer has to confirm it.
+- No command possible (appearance, wording): `ceo gate add --outcome '...' --manual --reason '<why>'`. The reviewer has to confirm it.
 - `ceo gate change` and `ceo gate remove` need `--reason` and stay visible to the reviewer.
 
 ## 4. Work
 
-- Take the sensible option yourself and record what matters: `ceo decide "<what>" --why "<why>"`.
+- Take the sensible option yourself and record what matters: `ceo decide '<what>' --why '<why>'`.
 - After each part: `ceo check` (or `ceo check g2`). Only checks run by this tool count.
 - Stay within the task. Report extra ideas at the end. Permissions, hooks and rules of the user stay in force; never work around them.
-- Real limits only (missing access, a file or fact only the user has, money, irreversible effect on the outside world): `ceo block g3 --reason "..." --needs "<exactly what the user must do>"`. Then continue with the other gates. A hard task is not a limit, and neither is a choice the user left open: choose, record it, build it. If the review rejects a block, run `ceo unblock g3` and solve it, or record with `ceo decide` why it is real and review again.
+- Real limits only (missing access, a file or fact only the user has, money, irreversible effect on the outside world): `ceo block g3 --reason '...' --needs '<exactly what the user must do>'`. Then continue with the other gates. A hard task is not a limit, and neither is a choice the user left open: choose, record it, build it. If the review rejects a block, run `ceo unblock g3` and solve it, or record with `ceo decide` why it is real and review again.
 
 ## 5. Finish
 
