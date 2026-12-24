@@ -239,7 +239,7 @@ class Successor(Case):
                     return real(st, job)
                 kill = core.kill_group
                 with mock.patch.object(agents, "obsolete", obsolete), mock.patch.object(agents, "POLL", 0.05), \
-                        mock.patch.object(core, "kill_group", lambda p: (killed.append(1), kill(p))):
+                        mock.patch.object(core, "kill_group", lambda p, *a: (killed.append(1), kill(p, *a))):
                     out = agents.call(self.run_id, "codex", "review", "x", core.load_config())
                 self.assertTrue(killed)
                 self.assertRegex(out[1], "run is stopped|another run")

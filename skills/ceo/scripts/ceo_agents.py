@@ -103,7 +103,7 @@ def call(run_id, provider, job, prompt, config):
                     except subprocess.TimeoutExpired:
                         why = obsolete(core.load(run_id), job)
                         if why or time.monotonic() >= deadline:
-                            core.kill_group(proc)
+                            core.kill_group(proc, 0 if job == "review" else 5.0)  # a reviewer has nothing to save
                             return None, why or "timed out after %s s" % timeout
             except BaseException:
                 core.kill_group(proc)

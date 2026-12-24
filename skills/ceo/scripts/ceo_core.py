@@ -766,21 +766,20 @@ def session_in_use(session, config=None):
     return None
 
 
-def kill_group(proc):
-    """Stop a child we started ourselves in its own process group."""
-    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
-        try:
-            if os.name == "nt":
-                proc.kill()
-            else:
+def kill_group(proc, grace=5.0):
+    """Stop a child we started ourselves and everything it started in its process group.
+    The first signal is polite, unless grace is 0. The last one also reaches what outlived the child."""
+    if os.name == "nt":
+        proc.kill()
+    else:
+        for sig in (signal.SIGTERM, signal.SIGKILL) if grace else (signal.SIGKILL,):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            proc.wait(timeout=5)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+            if sig == signal.SIGTERM:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=grace)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
 
 
 def run_check(run_id, gate_id, key, config):
