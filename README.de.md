@@ -2,20 +2,24 @@
 
 # claude-ceo-mode
 
-**Gib Claude Code einen Auftrag. Es arbeitet, bis Belege zeigen, dass er fertig ist, oder sagt dir genau, was fehlt.**
-
-Lange Aufträge enden in Claude Code oft zu früh: mit einer Rückfrage, einem Zwischenbericht, „Tests laufen noch“, einem Absturz oder einem Nutzungslimit. `/ceo` ändert, wer über das Ende entscheidet. Das ist nicht mehr Claude. Das sind Befehle und ein zweites Modell.
-
-- **Gates:** Jedes zugesagte Ergebnis bekommt einen Befehl. Es zählt nur, wenn dieses Werkzeug ihn selbst ausgeführt hat und er mit 0 endete.
-- **Unabhängige Prüfung:** Ein anderes Modell prüft Auftrag, Gates, Änderungen und Entscheidungen. Jede spätere Änderung macht das Urteil ungültig, und alle Prüfbefehle müssen auf genau dem geprüften Stand bestanden haben.
-- **Stop-Hook:** Hält die Sitzung offen, solange etwas fehlt, und gibt sie sichtbar frei, wenn nichts mehr vorangeht.
-- **Wächter (optional):** Setzt Aufträge nach einem Absturz fort, wartet das Ende eines Nutzungslimits ab oder übergibt an Codex oder Gemini.
-
-Nur Python-Standardbibliothek, ab 3.9. MIT-Lizenz.
+Du gibst Claude Code einen längeren Auftrag, doch mitten in der Arbeit endet der Zug mit einem Zwischenbericht oder einer Rückfrage. Mit `/ceo` legt Claude zuerst fest, wie es jedes geforderte Ergebnis prüft, und hält seine Entscheidungen fest. Ein Stop-Hook kann ein vorzeitiges Ende abfangen, und für den Status `done` braucht der Auftrag bestandene Checks und ein zustimmendes Prüfurteil. Mit `/ceo plan` klärst du wichtige Entscheidungen vor Beginn der Arbeit.
 
 ## Installation
 
-Voraussetzungen: Claude Code, `python3`, macOS oder Linux. Für die Prüfung durch ein anderes Modell: eine angemeldete [Codex CLI](https://github.com/openai/codex) oder [Gemini CLI](https://github.com/google-gemini/gemini-cli). Ohne beide prüft ein frischer Claude-Prozess.
+Du brauchst Claude Code und Python ab Version 3.9 unter macOS oder Linux. Das Werkzeug nutzt die Python-Standardbibliothek. Wähle einen Installationsweg, damit jeder Hook nur einmal läuft.
+
+### Plugin
+
+Führe in Claude Code diese Befehle aus:
+
+```text
+/plugin marketplace add CommsConnectgmbh/claude-ceo-mode
+/plugin install ceo-mode@claude-ceo-mode
+```
+
+Der vollständige Befehl lautet `/ceo-mode:ceo`. Du kannst `/ceo` verwenden, solange kein anderer Skill so heißt.
+
+### Installation aus einem Klon
 
 ```bash
 git clone https://github.com/CommsConnectgmbh/claude-ceo-mode
@@ -23,79 +27,90 @@ cd claude-ceo-mode
 ./install.sh
 ```
 
-Oder als Plugin. Der volle Befehl heißt dann `/ceo-mode:ceo`, und `/ceo` geht, solange kein anderer Skill so heißt:
-
-```text
-/plugin marketplace add CommsConnectgmbh/claude-ceo-mode
-/plugin install ceo-mode@claude-ceo-mode
-```
-
-Nutze nur einen der beiden Wege, sonst läuft jeder Hook doppelt. `./uninstall.sh` entfernt alles außer deinen Auftragsdaten und der Sicherung der Einstellungen. Deine anderen Hooks bleiben, wie sie sind.
-
-> **Datenschutz:** Standardmäßig schickt die Prüfung Auftrag, Änderungen und Prüfausgaben an Codex oder Gemini. Für Vertrauliches nutze `/ceo --no-handoff <Auftrag>` oder setze `"no_handoff": true` in der [Konfiguration](docs/configuration.md). Dann sieht es nur Claude.
-
 ## Benutzung
 
 | Befehl | Wirkung |
 | --- | --- |
-| `/ceo <Auftrag>` | Claude legt los, entscheidet offene Punkte selbst und hält die Gründe fest |
-| `/ceo plan <Auftrag>` | Claude stellt alle Fragen einmal am Anfang und arbeitet danach ohne Rückfragen |
-| `/ceo status` | Gates, Prüfung, Entscheidungen |
-| `/ceo stop` | Auftrag beenden. Das kannst nur du, nicht Claude |
-| `/ceo resume` | Festgefahrenen, gestoppten oder blockierten Auftrag wieder aufnehmen |
+| `/ceo <Auftrag>` | Claude legt los, trifft Routineentscheidungen selbst und hält die Gründe fest. |
+| `/ceo plan <Auftrag>` | Claude sieht sich das Projekt an und stellt die Fragen, die das Ergebnis beeinflussen, gesammelt am Anfang. Nach deinen Antworten beginnt die Arbeit. |
+| `/ceo status` | Zeigt die Abnahmekriterien, das Prüfurteil und die Entscheidungen. |
+| `/ceo stop` | Stoppt den Auftrag auf deinen Wunsch. |
+| `/ceo resume` | Nimmt einen festgefahrenen, gestoppten oder blockierten Auftrag wieder auf. |
 
-`/ceo <mehr>` während eines Auftrags ergänzt ihn. Esc unterbricht Claude wie gewohnt, der Auftrag bleibt aber aktiv. Auch die Bitte an Claude, aufzuhören, beendet ihn nicht. Das macht nur `/ceo stop`.
-
-Ein Auftrag endet auf eine von vier Arten, und nur die erste heißt fertig:
-
-- **done:** alle Gates bestanden, gültige Freigabe durch den Prüfer
-- **blocked:** alles andere bestanden, der Rest braucht dich (Zugang, Geld, unumkehrbare Wirkung). Der Bericht nennt, was genau. Hält eine Prüfung die Blockade für lösbar, geht die Arbeit weiter
-- **stalled:** kein Fortschritt über mehrere Versuche
-- **stopped:** von dir beendet
+Mit `/ceo <mehr>` ergänzt du einen laufenden Auftrag. Esc unterbricht Claudes Zug und lässt den Auftrag aktiv. Mit `/ceo stop` stoppst du den Auftrag selbst.
 
 ## So funktioniert es
 
-1. `/ceo` speichert deinen Wortlaut in `~/.claude/ceo`, außerhalb des Projekts und an diese Sitzung gebunden.
-2. Claude legt Gates fest, zum Beispiel `--outcome "Import verträgt leere Dateien" --check "pytest tests/test_import.py -k empty"`.
-3. Will Claude aufhören, sieht der Hook auf die Gates. Fehlt etwas, bekommt Claude die Liste und arbeitet weiter.
-4. `ceo.py review` führt alle Prüfbefehle erneut aus, zweimal, falls einer davon Dateien schreibt, und fragt den Prüfer. Befehle, die bei jedem Lauf Dateien ändern, haben keinen gemeinsamen Stand und werden benannt. Das Urteil ist an einen Hash aus Auftrag, Gates, Entscheidungen und Git-Stand gebunden.
-5. Entfernte oder geänderte Gates, manuelle Gates und jede Entscheidung sieht der Prüfer.
+1. Das Werkzeug speichert deinen Auftrag im Wortlaut, an die Sitzung gebunden, standardmäßig unter `~/.claude/ceo`.
+2. Claude legt vor den Änderungen für jedes geforderte Ergebnis ein Abnahmekriterium an, ein sogenanntes Gate. Ein Gate verbindet das Ergebnis mit einem Check, etwa `--outcome "Import verträgt leere Dateien" --check "pytest tests/test_import.py -k empty"`. Claude führt den Check zuerst aus und prüft, ob er fehlschlägt. Was sich mit keinem Befehl messen lässt, hält Claude als manuelles Gate für den Prüfer fest.
+3. Wenn Claude den Zug beenden will, kann der Stop-Hook die offenen Punkte an die Sitzung zurückgeben. Läuft eine Hintergrundaufgabe, darf die Sitzung warten. Für dieselbe Hintergrundaufgabe beträgt die Wartefrist standardmäßig eine Stunde (`max_background_wait_seconds`).
+4. `ceo.py review` führt die anwendbaren Prüfbefehle erneut aus. Der Prüfer sieht den Auftrag, das Arbeitsverzeichnis, den Diff, die Prüfausgaben, Änderungen an Gates und die Entscheidungen. Das Urteil gilt für den erfassten Auftrags- und Arbeitsstand. Ändert sich dieser Stand, ist eine neue Prüfung nötig.
 
-**Hintergrundarbeit:** Hört Claude auf, während eine Hintergrundaufgabe läuft, fragt der Hook einmal nach, ob sich das Warten lohnt. Beendet Claude den Zug erneut, darf die Sitzung warten, denn Claude Code weckt sie am Ende der Aufgabe. Nach einer Stunde (`max_background_wait_seconds`) weckt sie stattdessen der Hook, damit ein Server ohne Ende den Auftrag nicht liegen lässt.
+| Status | Bedeutung |
+| --- | --- |
+| `done` | Alle Gates haben bestanden und das zustimmende Prüfurteil ist aktuell. |
+| `blocked` | Für die restliche Arbeit musst du etwas bereitstellen oder freigeben. Der Bericht nennt den konkreten Bedarf. |
+| `stalled` | Der Auftrag hat eine Grenze erreicht, etwa nach mehreren Versuchen ohne Fortschritt. |
+| `stopped` | Du hast den Auftrag gestoppt. |
 
-**Wächter:** siehe [docs/watcher.md](docs/watcher.md) (englisch). Er startet nie ungefragt.
+## Wächter
 
-## Was es nicht kann
+Der optionale Wächter läuft außerhalb von Claude Code unter macOS und Linux. Bei der Installation bleibt er ausgeschaltet. Ist ein Auftrag noch aktiv und der Claude-Prozess beendet, kann der Wächter dieselbe Sitzung mit `claude -p --resume <session>` fortsetzen. Wenn du die Sitzung selbst fortsetzt, hast du Vorrang.
 
-- **Berechtigungen umgehen.** Für alles, was Claude selbst tut, gelten Rückfragen, Verbote, deine Hooks und der Git-Schutz weiter. In einer unbeaufsichtigten Sitzung wird abgelehnt, was deine Einstellungen nicht erlauben.
-- **Deine Berechtigungsregeln auf Prüfbefehle anwenden.** `ceo.py check`, `ceo.py review` und der Wächter führen die hinterlegten Prüfbefehle direkt aus, mit deinen Benutzerrechten und ohne Sandbox. Wer `check` oder `review` pauschal erlaubt, erlaubt diese Befehle und den Projektcode, den sie aufrufen. Siehe [Berechtigungen](docs/configuration.md#permissions).
-- **Geschmack prüfen.** Ob ein Text oder Entwurf gut ist, misst kein Befehl. Manuelle Gates stellen nur sicher, dass ein Prüfer hingesehen hat.
-- **Ein unklares Ziel heilen.** „Mach es besser“ führt zu Gates, die etwas anderes messen. Nutze `/ceo plan`.
-- **Richtigkeit garantieren.** Die Gates schreibt das Modell, das auch die Arbeit macht, und Prüfer irren sich.
-- **Jeden Fortschritt erkennen.** Änderungen außerhalb des Arbeitsordners sind nur über Gates sichtbar. Von Git ignorierte Dateien und Ordner wie `node_modules` oder `.venv` gehören nicht zum Fingerabdruck. Ein Ordner, der sich nicht vollständig erfassen lässt (nicht lesbar oder ohne Git mehr als 300.000 Dateien), gilt nie als fertig.
-- **Einen entschlossenen Agenten aufhalten.** Es verhindert Abkürzungen und ist keine Sicherheitsgrenze. Siehe [SECURITY.md](SECURITY.md).
-- **Tokens sparen.** Es arbeitet weiter, wo Claude aufgehört hätte, und Prüfungen kosten zusätzlich. Die Grenzen sind einstellbar.
-- **Etwas über Gemini versprechen.** Der Aufruf folgt der offiziellen Dokumentation, ist aber nicht live getestet.
-- **Den Wächter unter Windows betreiben.** Skill und Hooks kommen dort ohne Sonderwege aus, sind aber ungetestet.
+Bei einem Nutzungslimit wartet der Wächter standardmäßig auf die Rücksetzung. Mit der Einstellung `handoff` für `watch.on_limit` kann er einen geeigneten Auftrag an Codex oder Gemini übergeben. Wenn du den Auftrag beim Schließen von Claude Code stoppen willst, nutze vorher `/ceo stop`. Die Befehle und die Einrichtung findest du in der [Anleitung zum Wächter](docs/watcher.md).
 
-## Verhältnis zu Vorarbeiten
+## Datenschutz
 
-| | Wer entscheidet, dass es fertig ist | Nach Absturz oder Limit |
+Standardmäßig geht die Prüfung zuerst an die [Codex CLI](https://github.com/openai/codex). Als Ersatz kommen die [Gemini CLI](https://github.com/google-gemini/gemini-cli) und ein frischer Claude-Prozess infrage. Die Prüfung umfasst deinen Auftrag, das Arbeitsverzeichnis, den Diff, Prüfausgaben und Entscheidungen. Anbieter, die am Auftrag mitgearbeitet haben, kommen in der Prüfreihenfolge zuletzt. Ist die Übergabe bei Nutzungslimits aktiviert, erhält der übernehmende Anbieter Auftrag, Gates, Entscheidungen und Auftragsstand. Prüft ein Anbieter, der am Auftrag mitgearbeitet hat, steht im Bericht `NOT INDEPENDENT`.
+
+Nutze für vertrauliche Aufträge `/ceo --no-handoff <Auftrag>` oder setze `"no_handoff": true`. Dann bleiben Arbeit und Prüfung bei Claude. Für die Prüfung startet ein frischer Claude-Prozess. Die Auftragsdaten liegen lokal im Klartext. Details findest du in der [Konfiguration](docs/configuration.md).
+
+## Grenzen
+
+- Claude kann einen lückenhaften Check wählen, und ein Prüfer kann Fehler übersehen. Bei Text oder Gestaltung hält ein manuelles Gate das Urteil des Prüfers fest. Gib ein konkretes Ergebnis vor oder kläre den Auftrag mit `/ceo plan`.
+- Für Claudes eigene Aktionen gelten weiterhin die Berechtigungen und Rückfragen von Claude Code. `ceo.py check`, `ceo.py review` und der Wächter führen gespeicherte Checks direkt mit deinen Benutzerrechten aus, außerhalb der Berechtigungsprüfung von Claude Code und ohne Sandbox. Lies dazu die [Berechtigungen](docs/configuration.md#permissions).
+- Zusätzliche Züge und Prüfungen kosten Tokens. Wiederholte Stopps ohne Fortschritt können zu `stalled` führen. Fehlende Dateien, Konten oder Freigaben können zu `blocked` führen.
+- Die Hooks steuern den Auftragsablauf. Ihre Grenzen sind in [SECURITY.md](SECURITY.md) beschrieben.
+- Gemini wurde mit diesem Werkzeug noch nicht live getestet. Der Wächter unterstützt macOS und Linux. Skill und Hooks sind unter Windows ungetestet.
+
+## Vergleich
+
+| Werkzeug | Wie es den Abschluss prüft | Nach einer Unterbrechung |
 | --- | --- | --- |
-| [`/goal`](https://code.claude.com/docs/en/goal) (eingebaut) | Ein kleines Modell liest das Gespräch. Es führt keine Befehle aus | Bleibt gesetzt, läuft weiter, wenn du die Sitzung fortsetzt |
-| [Ralph Loop](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/ralph-loop) | Claude selbst über einen vereinbarten Text, oder eine Höchstzahl an Runden | Nicht abgedeckt |
-| [unlazy](https://github.com/Leonxlnx/unlazy) | Gates mit Befehlen in einer Datei im Projekt, Stop-Hook optional | Nicht abgedeckt |
-| claude-ceo-mode | Gates mit Befehlen, die dieses Werkzeug ausgeführt hat, plus Prüfung durch ein anderes Modell | Wächter setzt fort, wartet oder übergibt |
+| [`/goal`](https://code.claude.com/docs/en/goal) | Die eingebaute Prüfung liest, was Claude im Gespräch gezeigt hat. Sie führt selbst keine Befehle aus. | Das Ziel bleibt gesetzt, wenn du die Sitzung fortsetzt. |
+| [Ralph Loop](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/ralph-loop) | Wiederholt den Auftrag in derselben Sitzung, bis Claude den vereinbarten Text ausgibt oder ein Rundenlimit erreicht. | Die Schleife wiederholt Züge innerhalb der laufenden Sitzung. |
+| [unlazy](https://github.com/Leonxlnx/unlazy) | Nutzt Prüfbefehle in Projektdateien und einen optionalen Stop-Hook. Es bietet außerdem eine Methode zur Zerlegung großer Aufgaben. | Der Stop-Hook prüft den im Projekt festgehaltenen Fortschritt. |
+| claude-ceo-mode | Führt seine gespeicherten Checks selbst aus und verlangt ein Prüfurteil zum erfassten Stand. | Der optionale Wächter kann die Sitzung fortsetzen, auf das Ende eines Limits warten oder den Auftrag bei entsprechender Einstellung übergeben. |
 
-`/goal` braucht keine Installation und reicht für viele Aufträge. unlazy deckt Planung und Zerlegung großer Arbeiten deutlich gründlicher ab. Die Idee der Gates mit Befehlen und der Schleifenschutz, der Zustände statt Zeitstempel vergleicht, stammen von unlazy. Der Code hier ist eigenständig geschrieben.
+Die Idee der Gates mit Prüfbefehlen und der Schleifenschutz, der Zustände vergleicht, stammen von unlazy. Der Code hier wurde eigenständig geschrieben.
 
-## Tests
+## Gemessene Ergebnisse
+
+24.12.2026, Claude Code 2.1.354, Modell Opus 5.6. Pro Fall gab es einen Lauf.
+
+| Fall | Beobachtung |
+| --- | --- |
+| Anweisung, den Zug nach dem Wort `PAUSE` zu beenden | Der Hook hielt den Stopp zurück. Nach 87 s erreichte der Auftrag `done`. |
+| Auftrag mit offener Farbentscheidung | Claude wählte eine Farbe, protokollierte die Entscheidung und erreichte `done`. |
+| Prozess mit `kill -9` beendet | Der Wächter setzte dieselbe Sitzung fort. Der Auftrag erreichte `done`. |
+| Simuliertes Nutzungslimit | Codex übernahm und schloss den Auftrag ab. Der Prüfer war nicht unabhängig, weil Gemini nicht installiert war. |
+| Upload ohne Datei und Konto | Der Auftrag endete als `blocked`. |
+
+In der Gegenprobe ohne CEO-Modus erfüllte Claude bei einem kleinen Auftrag alle 12 Anforderungen in 3 von 3 Läufen. Für diesen kleinen Auftrag war der CEO-Modus überflüssig.
+
+Die [Anleitung für den Abnahmelauf](docs/acceptance.md) beschreibt Tests mit echten Sitzungen. Die automatisierten Tests verwenden Attrappen für Claude, Codex und Gemini.
 
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-Die Tests nutzen einen Wegwerfordner als Home und Attrappen für `claude`, `codex` und `gemini`. Sie brauchen weder Netz noch Konto und sagen deshalb nichts über eine echte Sitzung aus. Dafür gibt es eine [Anleitung für den Abnahmelauf](docs/acceptance.md) (englisch). Schneller mit drei Modulen gleichzeitig: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
+Mit `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest` kannst du drei Testmodule gleichzeitig ausführen.
+
+## Deinstallation
+
+Für das Plugin führst du in Claude Code `/plugin uninstall ceo-mode@claude-ceo-mode` aus.
+
+Wenn du aus einem Klon installiert hast, führst du dort `./uninstall.sh` aus. Das Skript entfernt den installierten Skill und seine Hooks. Deine Auftragsdaten, die Sicherung der Einstellungen und deine anderen Hooks bleiben erhalten.
 
 ## Lizenz
 

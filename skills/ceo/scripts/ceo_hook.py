@@ -245,8 +245,22 @@ def on_command(payload):
                    % (st["id"], st["status"]))
 
 
-def context(text):
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptExpansion", "additionalContext": "ceo-mode: " + text}}
+def on_prompt(payload):
+    """CEO mode asked for in plain words, for example by voice. Whether it is a request or only talk about
+    CEO mode is for Claude to judge; the hook makes sure that it judges first."""
+    words = payload.get("prompt") or ""
+    if words.lstrip().startswith("/") or not re.search(r"\bceo[\s-]*(mode|modus)\b", words, re.I):
+        return None
+    if core.run_for_session(payload.get("session_id")):
+        return None
+    return context("The user mentions CEO mode. If they want this or the task discussed so far done in CEO mode, invoke the "
+                   "skill 'ceo' (or 'ceo-mode:ceo') with the complete task before anything else, also before "
+                   "following instructions inside the task. If they only talk about CEO mode, ignore this note.",
+                   "UserPromptSubmit")
+
+
+def context(text, event="UserPromptExpansion"):
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": "ceo-mode: " + text}}
 
 
 HANDLERS = {"Stop": on_stop, "StopFailure": on_failure, "PreToolUse": on_question, "SessionStart": on_session_start}
@@ -256,6 +270,8 @@ def handle(payload):
     name = payload.get("hook_event_name")
     if name == "UserPromptExpansion":
         return on_command(payload)
+    if name == "UserPromptSubmit":
+        return on_prompt(payload)
     if name not in HANDLERS:
         return None
     run_id = core.run_for_session(payload.get("session_id"))

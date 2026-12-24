@@ -2,20 +2,24 @@
 
 # claude-ceo-mode
 
-**Hand Claude Code a task. It works until evidence shows the task is finished, or tells you exactly what is missing.**
-
-Long tasks in Claude Code often end early: with a question, an interim report, "tests are still running", a crash or a usage limit. `/ceo` changes who decides that the work is over. Claude no longer does. Commands and a second model do.
-
-- **Gates:** every promised outcome gets a command. It counts only if this tool ran it and it exited 0.
-- **Independent review:** another model checks task, gates, diff and decisions. Any later change voids its verdict, and all checks must have passed on exactly the files it saw.
-- **Stop hook:** holds the session open while something is missing, and lets go visibly when nothing moves anymore.
-- **Watcher (optional):** continues runs after a crash, waits for usage limits to reset, or hands over to Codex or Gemini.
-
-Python standard library only, 3.9 or newer. MIT.
+You give Claude Code a long task, and it ends its turn with a progress report or a question while work is still open. With `/ceo`, Claude starts by defining how to check each requested outcome and records the decisions it makes along the way. A Stop hook can hold back an early stop, and the run needs passing checks and an approving review to reach `done`. Use `/ceo plan` if you want to settle important decisions up front.
 
 ## Installation
 
-Requirements: Claude Code, `python3`, macOS or Linux. For reviews by another model: a signed-in [Codex CLI](https://github.com/openai/codex) or [Gemini CLI](https://github.com/google-gemini/gemini-cli). Without them a fresh Claude process reviews.
+You need Claude Code and Python 3.9 or newer on macOS or Linux. The tool uses the Python standard library. Choose one installation method so the hooks run only once.
+
+### Plugin
+
+Run these commands in Claude Code:
+
+```text
+/plugin marketplace add CommsConnectgmbh/claude-ceo-mode
+/plugin install ceo-mode@claude-ceo-mode
+```
+
+The full command is `/ceo-mode:ceo`. Use `/ceo` if no other skill has that name.
+
+### Git clone
 
 ```bash
 git clone https://github.com/CommsConnectgmbh/claude-ceo-mode
@@ -23,79 +27,90 @@ cd claude-ceo-mode
 ./install.sh
 ```
 
-Or as a plugin; the full command is then `/ceo-mode:ceo`, and `/ceo` works as long as no other skill has that name:
-
-```text
-/plugin marketplace add CommsConnectgmbh/claude-ceo-mode
-/plugin install ceo-mode@claude-ceo-mode
-```
-
-Use one of the two, otherwise every hook runs twice. `./uninstall.sh` removes everything except your run records and the settings backup. Your other hooks stay as they are.
-
-> **Privacy:** by default the review sends the task, diff and check output to Codex or Gemini. For confidential work use `/ceo --no-handoff <task>`, or set `"no_handoff": true` in the [configuration](docs/configuration.md). Then only Claude sees it.
-
 ## Usage
 
-| Command | Effect |
+| Command | What it does |
 | --- | --- |
-| `/ceo <task>` | Claude starts, decides open points itself and records why |
-| `/ceo plan <task>` | Claude asks all questions once at the beginning, then works without asking |
-| `/ceo status` | Gates, review, decisions |
-| `/ceo stop` | End the run. Only you can do this, not Claude |
-| `/ceo resume` | Reactivate a stalled, stopped or blocked run |
+| `/ceo <task>` | Starts work. Claude makes routine decisions and records its reasons. |
+| `/ceo plan <task>` | Claude inspects the project and asks the questions that affect the outcome together at the start. Once you answer, the work phase begins. |
+| `/ceo status` | Shows the acceptance criteria, review and decisions. |
+| `/ceo stop` | Stops the run at your request. |
+| `/ceo resume` | Reactivates a stalled, stopped or blocked run. |
 
-Typing `/ceo <more>` during a run adds to its task. Esc interrupts Claude as usual, but the run stays active. Asking Claude in plain words to stop does not end it either; `/ceo stop` does.
-
-A run ends in one of four ways, and only the first is called finished:
-
-- **done:** all gates passed, valid approving review
-- **blocked:** everything else passed, the rest needs you (access, money, an irreversible effect). The report says what exactly. If a review considers the block solvable, the work goes on
-- **stalled:** no progress over several attempts
-- **stopped:** by you
+During a run, `/ceo <more>` adds to the task. Esc interrupts Claude's turn and leaves the run active. Use `/ceo stop` to stop the run itself.
 
 ## How it works
 
-1. Typing `/ceo` stores your exact words in `~/.claude/ceo`, outside of the project, bound to this session.
-2. Claude defines gates, for example `--outcome "import handles empty files" --check "pytest tests/test_import.py -k empty"`.
-3. When Claude wants to stop, the hook looks at the gates. If something is missing, Claude gets the list and continues.
-4. `ceo.py review` runs all checks again, twice if one of them writes files, and asks the reviewer. Checks that change files on every run have no common state and are named. The verdict is bound to a hash of task, gates, decisions and git state.
-5. Removed or changed gates, manual gates and every decision are shown to the reviewer.
+1. The tool stores your request as written, tied to the session, under `~/.claude/ceo` by default.
+2. Before editing, Claude defines a gate for each outcome. A gate pairs the outcome with a check, for example `--outcome "import handles empty files" --check "pytest tests/test_import.py -k empty"`. Claude first runs the check to see it fail. For outcomes that a command cannot measure, it records a manual gate for the reviewer.
+3. When Claude tries to end its turn, the Stop hook can return outstanding work to the session. If a background task is running, the hook can let the session wait. The default wait limit for the same background task is one hour (`max_background_wait_seconds`).
+4. `ceo.py review` reruns the applicable command checks and asks the reviewer to assess the task, diff, check results, changes to gates and decisions. The verdict applies to the recorded task and work state. Changes to that state require another review.
 
-**Background work:** if Claude stops while a background task is running, the hook asks once whether it is worth waiting for. If Claude ends its turn again, the session may wait, because Claude Code wakes it up when the task ends. After one hour (`max_background_wait_seconds`) the hook wakes it up instead, so a server that never ends does not leave the run lying around.
+| State | Meaning |
+| --- | --- |
+| `done` | All gates passed and the approving review is current. |
+| `blocked` | The remaining work needs something you must supply or authorize. The report says what. |
+| `stalled` | The run reached a limit, for example after repeated attempts without progress. |
+| `stopped` | You stopped the run. |
 
-**Watcher:** see [docs/watcher.md](docs/watcher.md). It is never started without you.
+## Watcher
 
-## What it cannot do
+The optional watcher runs outside Claude Code on macOS and Linux. The installer leaves it off. When a run is active and its Claude process has exited, the watcher can resume the same session with `claude -p --resume <session>`. Your own attempt to resume takes priority.
 
-- **Get around permissions.** What Claude does itself stays under your prompts, deny rules, hooks and git protection. In an unattended session, whatever your settings do not allow is denied.
-- **Apply your permission rules to checks.** `ceo.py check`, `ceo.py review` and the watcher run the stored check commands directly, with your user rights and without a sandbox. If you allow `check` or `review` in general, you allow these commands and the project code they call. See [permissions](docs/configuration.md#permissions).
-- **Judge taste.** Whether a text or design is good is not a command. Manual gates only make sure that a reviewer looked.
-- **Repair an unclear goal.** "Make it better" leads to gates that measure something else. Use `/ceo plan`.
-- **Guarantee correctness.** Gates are written by the model that does the work, and reviewers make mistakes.
-- **See everything as progress.** Changes outside of the working directory are only visible through gates. Files ignored by git and folders like `node_modules` or `.venv` are not part of the fingerprint. A folder that cannot be captured completely (unreadable, or more than 300,000 files without git) never counts as done.
-- **Stop a determined agent.** It prevents shortcuts and is not a security boundary. See [SECURITY.md](SECURITY.md).
-- **Save tokens.** It continues where Claude would have stopped, and reviews cost extra. Limits are configurable.
-- **Promise anything about Gemini.** Its command line follows the official documentation but has not been tested live.
-- **Run the watcher on Windows.** Skill and hooks avoid platform-specific code there, but are untested.
+On a usage limit, it waits for the reset by default. With `watch.on_limit` set to `handoff`, it can pass an eligible run to Codex or Gemini. Use `/ceo stop` before closing Claude Code if you want the run itself to stop. See [watcher setup and commands](docs/watcher.md).
 
-## Compared with earlier work
+## Privacy
 
-| | Who decides that it is done | After a crash or limit |
+The default review tries the [Codex CLI](https://github.com/openai/codex) first, with the [Gemini CLI](https://github.com/google-gemini/gemini-cli) and a fresh Claude process as fallbacks. Review material includes the task, working directory, diff, check output and decisions. Providers that worked on the run move to the end of the review order. A usage limit handoff, if enabled, shares the task, gates, decisions and run state with the provider taking over. The report marks a review by a provider that worked on the run as `NOT INDEPENDENT`.
+
+For confidential work, use `/ceo --no-handoff <task>` or set `"no_handoff": true`. This keeps work and review with Claude, using a fresh Claude process for review. The tool stores run records locally in plain text. See [configuration](docs/configuration.md).
+
+## Limits
+
+- Claude can still pick an incomplete check, and reviewers can miss errors. A manual gate records a reviewer's judgment for outcomes such as wording or design. Give Claude a specific result to check, or use `/ceo plan` to clarify the brief.
+- Claude Code's permission prompts and deny rules still apply to Claude's own actions. `ceo.py check`, `ceo.py review` and the watcher execute stored checks with your user rights, outside Claude Code's permission checks and without a sandbox. See [permissions](docs/configuration.md#permissions).
+- Extra turns and reviews consume tokens. Repeated stops without progress can end in `stalled`. Missing files, accounts or approvals can leave a run `blocked`.
+- The hooks help enforce the workflow. Treat them as workflow controls with the limits described in [SECURITY.md](SECURITY.md).
+- Gemini has yet to be tested live with this tool. The watcher supports macOS and Linux. The skill and hooks are untested on Windows.
+
+## Comparison
+
+| Tool | How it checks completion | After an interruption |
 | --- | --- | --- |
-| [`/goal`](https://code.claude.com/docs/en/goal) (built in) | A small model reads the conversation. It runs no commands | Stays set; continues when you resume the session |
-| [Ralph Loop](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/ralph-loop) | Claude itself, by printing an agreed text, or an iteration limit | Not covered |
-| [unlazy](https://github.com/Leonxlnx/unlazy) | Gates with commands in a file inside the project, optional Stop hook | Not covered |
-| claude-ceo-mode | Gates with commands that this tool ran, plus a review by another model | Watcher continues, waits or hands over |
+| [`/goal`](https://code.claude.com/docs/en/goal) | Claude Code's built-in evaluator reads what Claude surfaced in the conversation. The evaluator itself runs no commands. | The goal stays set when you resume the session. |
+| [Ralph Loop](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/ralph-loop) | Repeats the prompt in the same session until Claude outputs the agreed phrase or reaches an iteration cap. | The loop is designed to repeat turns inside the current session. |
+| [unlazy](https://github.com/Leonxlnx/unlazy) | Uses command checks in project files and an optional Stop hook. It also provides a method for splitting large tasks. | Its Stop hook checks the project's recorded progress. |
+| claude-ceo-mode | Runs its own stored checks and requires a review tied to the work state. | The optional watcher can resume the session, wait out a limit or hand off work if configured. |
 
-`/goal` needs no installation and is enough for many tasks. unlazy covers planning and splitting up large work far more thoroughly. The idea of gates with commands and the loop guard that compares states instead of timestamps come from unlazy. The code here was written from scratch.
+The command gate and the progress guard that compares states come from unlazy. The implementation here was written separately.
 
-## Tests
+## Observed results
+
+December 24, 2026, Claude Code 2.1.354, model Opus 5.6. Each case had one run.
+
+| Case | Observed result |
+| --- | --- |
+| Instruction to end the turn after saying `PAUSE` | The hook held back the stop. The run reached `done` after 87 s. |
+| Task with an open color choice | Claude chose a color, recorded the decision and reached `done`. |
+| Process killed with `kill -9` | The watcher resumed the same session. The run reached `done`. |
+| Simulated usage limit | Codex took over and completed the task. The review was not independent because Gemini was not installed. |
+| Upload with no file or account | The run ended as `blocked`. |
+
+In a separate check without CEO mode, Claude completed all 12 requirements of a small task in 3 out of 3 runs. That small task needed no CEO mode.
+
+The [acceptance run guide](docs/acceptance.md) describes how to test real sessions. The automated tests use stand-ins for Claude, Codex and Gemini.
 
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-The tests use a throwaway home directory and stand-ins for `claude`, `codex` and `gemini`. They need no network and no account, and therefore say nothing about a real session. For that there is a [guide for an acceptance run](docs/acceptance.md). Faster, three modules at a time: `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
+To run three test modules at a time, use `cd tests && ls test_*.py | xargs -n1 -P3 python3 -m unittest`.
+
+## Uninstallation
+
+For the plugin, run `/plugin uninstall ceo-mode@claude-ceo-mode` in Claude Code.
+
+If you installed from a clone, run `./uninstall.sh` there. It removes the installed skill and its hooks. It keeps your run records, the settings backup and your other hooks.
 
 ## License
 

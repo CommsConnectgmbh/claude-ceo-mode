@@ -1,8 +1,7 @@
 ---
 name: ceo
-description: Work on one task without interruption until evidence shows it is finished. Usage - /ceo <task>, /ceo plan <task>, /ceo status, /ceo stop, /ceo resume.
+description: Work on one task without interruption until evidence shows it is finished. Use only when the user asks for it by name, with /ceo or in words such as "CEO mode", "CEO-Modus" or "do this as CEO"; never on your own initiative. Usage - /ceo <task>, /ceo plan <task>, /ceo status, /ceo stop, /ceo resume.
 argument-hint: "[plan] [--no-handoff] <task> | status | stop | resume"
-disable-model-invocation: true
 ---
 
 # CEO mode
@@ -19,7 +18,7 @@ A hook normally creates the run before you read this and says so in the context.
 
 - Request is `status`: run `ceo status`, show the output, end.
 - Request is `stop` or `resume`: only the user can do that. Tell them the hooks are not active and give them the command for their own terminal: `ceo.py stop --run ID` (ID from `ceo status`). End.
-- Otherwise create it: `ceo start "<task, word for word>"`. Add `--plan` if the request begins with `plan`, `--no-handoff` if the user says so or the task is confidential.
+- Otherwise create it: `ceo start "<task, word for word>"`. This is the normal way if the user asked for CEO mode in words; take the task from the conversation, complete and unabridged. Add `--plan` if the request begins with `plan`, `--no-handoff` if the user says so or the task is confidential.
 
 If the user calls the task confidential at any point, run `ceo no-handoff` before the first review. Reviews otherwise go to another provider.
 

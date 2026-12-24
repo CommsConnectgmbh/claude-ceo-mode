@@ -49,7 +49,7 @@ class Install(Case):
         hooks = json.loads(self.raw())["hooks"]
         return sorted(e for e, groups in hooks.items() for g in groups for h in g["hooks"] if "ceo_hook.py" in h["command"])
 
-    EVENTS = ["PreToolUse", "SessionStart", "Stop", "Stop", "StopFailure", "UserPromptExpansion"]
+    EVENTS = ["PreToolUse", "SessionStart", "Stop", "Stop", "StopFailure", "UserPromptExpansion", "UserPromptSubmit"]
 
     def test_fresh_home_and_back(self):
         out = self.run_script("install.sh")

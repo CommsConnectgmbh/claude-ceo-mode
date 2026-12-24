@@ -9,6 +9,13 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/ceo/scripts/ceo_hook.py\"", "timeout": 30 }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

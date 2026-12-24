@@ -29,7 +29,7 @@ class Repo(unittest.TestCase):
     def test_hook_script_handles_exactly_the_registered_events(self):
         import ceo_hook
         registered = set(json.loads(read("hooks", "hooks.json"))["hooks"])
-        self.assertEqual(registered, set(ceo_hook.HANDLERS) | {"UserPromptExpansion"})
+        self.assertEqual(registered, set(ceo_hook.HANDLERS) | {"UserPromptExpansion", "UserPromptSubmit"})
 
     def test_installer_knows_every_script(self):
         listed = set(re.findall(r'"(ceo\w*\.py)"', read("tools", "installer.py")))

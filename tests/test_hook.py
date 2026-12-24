@@ -347,5 +347,23 @@ class SessionEvents(Case):
         self.assertIsNone(self.state()["limit"])
 
 
+class PlainWords(Case):
+    def note(self, prompt):
+        out = self.fire("UserPromptSubmit", prompt=prompt)
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def test_ceo_mode_in_words_points_to_the_skill(self):
+        for prompt in ("CEO-Modus: bau das fertig", "please do it in CEO mode", "mach das im ceo modus"):
+            self.assertIn("invoke the skill", self.note(prompt) or "", prompt)
+
+    def test_everything_else_is_left_alone(self):
+        for prompt in ("/ceo build it", "ask the CEO", "videomode", ""):
+            self.assertIsNone(self.note(prompt), prompt)
+
+    def test_quiet_while_a_run_exists(self):
+        self.start()
+        self.assertIsNone(self.note("CEO mode, go on"))
+
+
 if __name__ == "__main__":
     unittest.main()
